@@ -1,0 +1,1 @@
+<network-security-config><base-config cleartextTrafficPermitted="false"/><domain-config><domain includeSubdomains="false">192.168.1.112</domain><trust-anchors><certificates src="@raw/pos_ca"/></trust-anchors><pin-set><pin digest="SHA-256">oYRAfXbknSNbsRveeyrONKTEXj3+eA9Qzo8yxVlMm7U=</pin></pin-set></domain-config></network-security-config>

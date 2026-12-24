@@ -1,0 +1,198 @@
+package com.myownresto.mobile
+
+import android.app.job.*
+import android.content.*
+import android.database.sqlite.*
+import org.json.*
+import java.net.*
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.Executors
+import kotlin.math.roundToLong
+
+typealias J = JSONObject
+fun obj(vararg pairs:Pair<String,Any?>) = J().apply { pairs.forEach { put(it.first,it.second) } }
+fun J.str(k:String) = if(isNull(k)) "" else optString(k)
+fun J.arr(k:String) = optJSONArray(k) ?: JSONArray()
+fun JSONArray.rows() = (0 until length()).mapNotNull { optJSONObject(it) }
+fun uuid() = UUID.randomUUID().toString()
+fun money(p:Long) = "₹%,.2f".format(java.util.Locale.US,p/100.0)
+fun J.price() = optLong("discountedPricePaise",optLong("basePricePaise"))
+fun J.gross() = getLong("unitPricePaise")*getInt("quantity")
+fun J.tax() = (gross()*optDouble("rate",0.0)/(if(optBoolean("inclusive"))100+optDouble("rate",0.0) else 100.0)).roundToLong()
+fun List<J>.total() = (sumOf {it.gross()+if(it.optBoolean("inclusive")) 0L else it.tax()}+50)/100*100
+val work = Executors.newSingleThreadExecutor()
+class ApiError(val code:Int,msg:String):IOException(msg)
+
+class Store private constructor(val ctx:Context):SQLiteOpenHelper(ctx,"native.db",null,1) {
+    companion object {
+        private var instance:Store?=null
+        @Synchronized fun get(c:Context)=instance?:Store(c.applicationContext).also{instance=it}
+    }
+    override fun onCreate(db:SQLiteDatabase) {
+        db.execSQL("CREATE TABLE bills(id TEXT PRIMARY KEY,scope TEXT,body TEXT,stage INTEGER,remote TEXT,error TEXT)")
+    }
+    override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int) {}
+    val prefs=ctx.getSharedPreferences("native",Context.MODE_PRIVATE)
+    val access get()=J(prefs.getString("access","{}")!!)
+    val scope get()=access.run {listOf("tenantId","outletId","id").joinToString(":"){str(it)} }
+    fun can(permission:String)=access.arr("permissions").let{a->(0 until a.length()).any{a.optString(it)==permission}}
+    fun has(feature:String)=access.arr("entitlements").let{a->(0 until a.length()).any{a.optString(it)==feature}}
+    fun locked():Boolean {
+        val a=access
+        val end=a.str("expiresAt")
+        return a.optBoolean("paymentRequired") || a.optBoolean("suspended") || (end.isNotEmpty() &&
+            runCatching {java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSX",java.util.Locale.US).parse(end)!!.time<=System.currentTimeMillis()}.getOrDefault(true))
+    }
+    fun cache(key:String)=JSONArray(prefs.getString(scope+key,"[]"))
+    fun cache(key:String,data:JSONArray){prefs.edit().putString(scope+key,data.toString()).apply()}
+    private fun tokens(r:J) {
+        check(prefs.edit().putString("token",r.getString("accessToken")).putString("refresh",r.getString("refreshToken")).commit())
+    }
+    fun login(phone:String,pin:String) {
+        snapshots.evictAll()
+        prefs.edit().remove("registered").remove("push").remove("access").commit()
+        val r=request("auth/phone-pin-login",obj("phone" to phone,"pin" to pin)) as J
+        tokens(r)
+        refreshAccess(r.getJSONObject("user"))
+    }
+    fun refreshAccess(expected:J=access) {
+        val a=request("saas/access") as J
+        for(k in listOf("tenantId","outletId","id"))check(a.getString(k)==expected.getString(k)){"Workspace changed. Sign in again."}
+        prefs.edit().putString("access",a.toString()).commit()
+    }
+    fun logout(){
+        snapshots.evictAll()
+        prefs.edit().remove("push").remove("registered").commit()
+        ctx.getSystemService(android.app.NotificationManager::class.java).cancelAll()
+        runCatching{request("auth/logout",obj("refreshToken" to prefs.getString("refresh","")))}
+        prefs.edit().remove("access").remove("refresh").remove("token").commit()
+    }
+    // Keep only revalidatable reads in memory. Every reuse requires a server 304.
+    private val snapshots=android.util.LruCache<String,Pair<String,String>>(16)
+    fun request(path:String,body:J?=null,method:String=if(body==null)"GET" else "POST",key:String="",retry:Boolean=true,file:Triple<String,String,ByteArray>?=null):Any{
+        val c=URL(ctx.getString(R.string.pos_origin)+"/api/v1/"+path).openConnection() as HttpURLConnection
+        val conditional=method=="GET" && body==null && file==null &&
+            path.substringBefore('?') in setOf("menu/items","tables/live","orders","waitlist/board","kds/kots","online-orders","saas/access","inventory/ingredients","suppliers")
+        val cacheKey=if(conditional) "$scope/$path" else ""
+        val saved=if(conditional)snapshots.get(cacheKey) else null
+        val auth=!path.startsWith("auth/phone") && path!="auth/refresh"
+        try {
+            c.instanceFollowRedirects=false
+            c.connectTimeout=6500
+            c.readTimeout=if(file!=null||path.startsWith("menu/ai/"))120000 else 15000
+            c.useCaches=false
+            if(saved!=null)c.setRequestProperty("If-None-Match",saved.first)
+            c.requestMethod=method
+            c.setRequestProperty("Accept","application/json")
+            if(auth)c.setRequestProperty("Authorization","Bearer "+prefs.getString("token",""))
+            if(key.isNotEmpty())c.setRequestProperty("Idempotency-Key",key)
+            if(file!=null){
+                val boundary="POS"+UUID.randomUUID()
+                c.doOutput=true
+                c.setRequestProperty("Content-Type","multipart/form-data; boundary=$boundary")
+                c.outputStream.use{
+                    it.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"menu.${file.first}\"\r\nContent-Type: ${file.second}\r\n\r\n".toByteArray())
+                    it.write(file.third)
+                    it.write("\r\n--$boundary--\r\n".toByteArray())
+                }
+            }else if(body!=null){
+                c.doOutput=true
+                c.setRequestProperty("Content-Type","application/json")
+                c.outputStream.use{it.write(body.toString().toByteArray())}
+            }
+            val code=c.responseCode
+            if(code==401 && auth && retry){
+                c.disconnect()
+                tokens(request("auth/refresh",obj("refreshToken" to prefs.getString("refresh",""))) as J)
+                return request(path,body,method,key,false,file)
+            }
+            if(code==304 && saved!=null)return JSONTokener(saved.second).nextValue()
+            if(code !in 200..299){
+                val msg=runCatching{J(c.errorStream.bufferedReader().use{it.readText()}).str("message")}.getOrNull()
+                throw ApiError(code,msg?.takeIf{it.isNotBlank()}?:"Server error $code")
+            }
+            val text=c.inputStream.bufferedReader().use{it.readText()}
+            if(conditional && code==200){
+                val tag=c.getHeaderField("ETag")
+                if(!tag.isNullOrEmpty() && text.length in 1..262144 &&
+                    c.getHeaderField("Cache-Control")?.contains("no-store",true)!=true)
+                    snapshots.put(cacheKey,tag to text)
+                else snapshots.remove(cacheKey)
+            }
+            return if(text.isBlank()) J() else JSONTokener(text).nextValue()
+        }finally{c.disconnect()}
+    }
+    fun refreshMenu()=(request("menu/items") as JSONArray).also { cache("menu",it) }
+    fun loadMenu(){
+        if(has("pos")&&can("create_order")){
+            refreshMenu()
+            if(has("tables"))cache("tables",(request("tables/live") as J).arr("tables"))
+        }
+    }
+    fun bills(pending:Boolean=false):List<J>{
+        val query="SELECT id,body,stage,remote,error FROM bills WHERE scope=?"+(if(pending)" AND stage<3 ORDER BY rowid" else " ORDER BY rowid DESC LIMIT 200")
+        return readableDatabase.rawQuery(query,arrayOf(scope)).use{c->
+            buildList {while(c.moveToNext())add(J(c.getString(1)).put("id",c.getString(0)).put("stage",c.getInt(2)).put("remote",c.getString(3)).put("error",c.getString(4)))}
+        }
+    }
+    fun save(b:J){
+        check(!locked() && can("create_order") && has("pos"))
+        check(b.str("method").isEmpty()||can("settle_bill"))
+        val id=b.getString("clientOrderId")
+        writableDatabase.execSQL("INSERT INTO bills VALUES(?,?,?,0,'','')",arrayOf(id,scope,b.toString()))
+        schedule()
+    }
+    fun schedule(){
+        val scheduler=ctx.getSystemService(JobScheduler::class.java)
+        scheduler.schedule(JobInfo.Builder(50,ComponentName(ctx,UploadJob::class.java))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
+            .setBackoffCriteria(30000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build())
+    }
+    // Persist each acknowledged step before attempting the next. Every replay uses the original keys.
+    fun sync():Boolean {
+        val queue=bills(true)
+        if(queue.isEmpty())return false
+        refreshAccess()
+        check(!locked()){"Licence expired"}
+        var retry=false
+        for(b in queue){
+            val id=b.getString("id")
+            var remote=b.str("remote")
+            fun stage(n:Int){ writableDatabase.execSQL("UPDATE bills SET stage=?,remote=?,error='' WHERE id=?",arrayOf(n,remote,id)) }
+            try {
+                val paid=b.str("method").isNotEmpty()
+                if(b.getInt("stage")==0){
+                    val items=JSONArray()
+                    b.arr("lines").rows().forEach{l->items.put(obj(*listOf("itemId","quantity","unitPricePaise","notes","variantName").map{it to if(it=="notes"&&l.str("extras").isNotEmpty()) listOf(l.str("extras"),l.str("notes")).filter{it.isNotEmpty()}.joinToString(" · ") else l.opt(it)}.toTypedArray()))}
+                    val payload=obj("items" to items,"orderType" to b.str("orderType"),"clientOrderId" to id,"tableId" to b.opt("tableId"))
+                    val order=(request("orders/sync",payload,key="order-$id") as J).getJSONObject("order")
+                    remote=order.getString("id")
+                    check(order.getLong("totalPaise")==b.getLong("total")){"Total changed. Review in Orders before collecting."}
+                    stage(1)
+                }
+                if(b.getInt("stage")<2){
+                    request("orders/$remote/kot?view=sync",method="POST",key="kot-$id")
+                    stage(if(paid)2 else 3)
+                }
+                if(paid){
+                    val payment=obj("orderId" to remote,"method" to b.str("method"),"amountPaise" to b.getLong("total"),"idempotencyKey" to "pay-$id")
+                    request("payments/capture?view=sync",payment,key="pay-$id")
+                    stage(3)
+                }
+            } catch(e:Exception){
+                writableDatabase.execSQL("UPDATE bills SET error=? WHERE id=?",arrayOf(e.message?.take(150)?:"Sync failed",id))
+                if(e is IOException && (e !is ApiError || e.code>=500 || e.code==429)){retry=true;break}
+            }
+        }
+        return retry
+    }
+}
+class UploadJob:JobService(){
+    override fun onStartJob(params:JobParameters):Boolean{
+        work.execute { val retry=runCatching{Store.get(this).sync()}.getOrDefault(true)
+            jobFinished(params,retry) }
+        return true
+    }
+    override fun onStopJob(params:JobParameters)=true
+}

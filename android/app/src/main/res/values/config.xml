@@ -1,0 +1,5 @@
+<resources><string translatable="false" name="pos_origin">https://192.168.1.112:5443</string>
+<string translatable="false" name="google_app_id">1:444118328423:android:88bf3effc90fbdf70fa0c2</string>
+<string translatable="false" name="project_id">myownresto-pos-5iwd10</string>
+<string translatable="false" name="gcm_defaultSenderId">444118328423</string>
+<string translatable="false" name="google_api_key">AIzaSyCP0ywq16NMB08Z-fAPZPXNJMVAvViivtY</string></resources>
