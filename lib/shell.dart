@@ -51,20 +51,25 @@ extension WorkShell on StationState {
         size.height < 540 || MediaQuery.viewInsetsOf(context).bottom > 0;
     final narrow =
         size.width < 365 || MediaQuery.textScalerOf(context).scale(14) > 17;
-    final title = reviewPage ? 'Current order' : page;
+    final title = reviewPage ? 'Current order' : business.label(page, page);
     final quantity = cart.values.fold<int>(
       0,
       (n, l) => n + (l["quantity"] as int),
     );
     final subtitle = billingPage
-        ? 'Create orders, manage tables & generate bills'
+        ? (business.retail
+              ? 'Fast counter checkout & product billing'
+              : 'Create orders, manage ${business.tables ? "tables & " : ""}generate bills')
         : kitchen
-        ? 'Kitchen Display System (KDS)'
+        ? (business.type == 'bakery'
+              ? 'Production Tickets'
+              : 'Kitchen Display System (KDS)')
         : reviewPage
-        ? '${table?["name"] ?? (mode == "takeout" ? "Takeaway" : "Delivery")}  ·  $quantity ${quantity == 1 ? "item" : "items"}'
+        ? '${table?["name"] ?? business.modeLabel(mode)}  ·  $quantity ${quantity == 1 ? "item" : "items"}'
         : [
             user['name'],
             user['role'],
+            if (business.type != 'dine_in') business.typeLabel,
           ].whereType<String>().map(pretty).join(' · ');
     final statusIcon = Icon(
       state['online'] == false
@@ -118,17 +123,18 @@ extension WorkShell on StationState {
               children: [
                 Row(
                   children: [
-                    IconButton(
-                      tooltip: main ? 'All apps' : 'Back',
-                      onPressed: () => open(main ? 'Apps' : landing),
-                      icon: Icon(
-                        main
-                            ? Icons.menu_rounded
-                            : Icons.arrow_back_ios_new_rounded,
-                        color: Colors.white,
-                        size: 22,
-                      ),
-                    ),
+                    if (!main)
+                      IconButton(
+                        tooltip: 'Back',
+                        onPressed: () => open(landing),
+                        icon: const Icon(
+                          Icons.arrow_back_ios_new_rounded,
+                          color: Colors.white,
+                          size: 20,
+                        ),
+                      )
+                    else
+                      const SizedBox(width: 14),
                     if (!narrow) ...[
                       const CustomPaint(
                         size: Size.square(32),
@@ -192,6 +198,18 @@ extension WorkShell on StationState {
                         ),
                       ),
                     ),
+                    if (size.width >= 360)
+                      IconButton(
+                        tooltip: nightView ? 'Light mode' : 'Dark mode',
+                        onPressed: () => change(() => dim = !dim),
+                        icon: Icon(
+                          nightView
+                              ? Icons.light_mode_outlined
+                              : Icons.dark_mode_outlined,
+                          color: nightView ? apricot : Colors.white,
+                          size: 21,
+                        ),
+                      ),
                     IconButton(
                       tooltip: 'Alerts and settings',
                       onPressed: () => open('Settings'),
@@ -220,7 +238,7 @@ extension WorkShell on StationState {
                                 child: Text(
                                   title,
                                   style: const TextStyle(
-                                    fontSize: 24,
+                                    fontSize: 21,
                                     letterSpacing: -1,
                                     fontWeight: FontWeight.w800,
                                     color: Colors.white,
@@ -277,38 +295,112 @@ extension WorkShell on StationState {
         ),
       );
     if (rail)
-      return NavigationRail(
-        scrollable: true,
-        minWidth: 84,
-        backgroundColor: Colors.white,
-        indicatorColor: ink,
-        selectedIconTheme: const IconThemeData(color: apricot),
-        labelType: NavigationRailLabelType.all,
+      return Container(
+        decoration: const BoxDecoration(
+          color: night,
+          border: Border(right: BorderSide(color: Color(0xff173b2f))),
+        ),
+        child: NavigationRail(
+          scrollable: true,
+          minWidth: 78,
+          backgroundColor: night,
+          indicatorColor: apricot,
+          selectedIconTheme: const IconThemeData(color: night, size: 22),
+          unselectedIconTheme: const IconThemeData(
+            color: Colors.white70,
+            size: 21,
+          ),
+          selectedLabelTextStyle: const TextStyle(
+            fontFamily: 'Manrope',
+            fontSize: 11,
+            fontWeight: FontWeight.w800,
+            color: apricot,
+          ),
+          unselectedLabelTextStyle: const TextStyle(
+            fontFamily: 'Manrope',
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+            color: Colors.white70,
+          ),
+          labelType: NavigationRailLabelType.all,
+          selectedIndex: index,
+          onDestinationSelected: select,
+          trailing: Padding(
+            padding: const EdgeInsets.only(top: 16, bottom: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Divider(
+                  color: Color(0xff235242),
+                  indent: 14,
+                  endIndent: 14,
+                ),
+                const SizedBox(height: 6),
+                IconButton(
+                  tooltip: pending > 0 ? '$pending pending sync' : 'Offline sync',
+                  onPressed: () => open('Sync'),
+                  icon: Badge(
+                    isLabelVisible: pending > 0,
+                    label: Text('$pending'),
+                    backgroundColor: rust,
+                    child: Icon(
+                      state['online'] == false
+                          ? Icons.cloud_off_outlined
+                          : Icons.cloud_done_outlined,
+                      color: pending > 0 ? apricot : Colors.white70,
+                      size: 20,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Settings',
+                  onPressed: () => open('Settings'),
+                  icon: Icon(
+                    page == 'Settings'
+                        ? Icons.settings_rounded
+                        : Icons.settings_outlined,
+                    color: page == 'Settings' ? apricot : Colors.white70,
+                    size: 20,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          destinations: [
+            for (final e in entries)
+              NavigationRailDestination(
+                icon: Icon(e.value),
+                label: Text(name(e.key)),
+              ),
+          ],
+        ),
+      );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: nightView ? darkSurface : Colors.white,
+        border: Border(
+          top: BorderSide(color: nightView ? darkEdge : edge),
+        ),
+      ),
+      child: NavigationBar(
+        height: MediaQuery.sizeOf(context).height < 540 ? 60 : 64,
+        backgroundColor: nightView ? darkSurface : Colors.white,
+        indicatorColor: nightView ? apricot : ink,
         selectedIndex: index,
         onDestinationSelected: select,
+        animationDuration: motion(context),
         destinations: [
           for (final e in entries)
-            NavigationRailDestination(
-              icon: Icon(e.value),
-              label: Text(name(e.key)),
+            NavigationDestination(
+              icon: Icon(e.value, color: nightView ? darkMuted : muted),
+              selectedIcon: Icon(
+                e.value,
+                color: nightView ? night : apricot,
+              ),
+              label: name(e.key),
             ),
         ],
-      );
-    return NavigationBar(
-      height: MediaQuery.sizeOf(context).height < 540 ? 60 : 64,
-      backgroundColor: Colors.white,
-      indicatorColor: ink,
-      selectedIndex: index,
-      onDestinationSelected: select,
-      animationDuration: motion(context),
-      destinations: [
-        for (final e in entries)
-          NavigationDestination(
-            icon: Icon(e.value, color: muted),
-            selectedIcon: Icon(e.value, color: apricot),
-            label: name(e.key),
-          ),
-      ],
+      ),
     );
   }
 }

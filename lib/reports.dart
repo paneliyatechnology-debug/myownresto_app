@@ -1,16 +1,5 @@
 part of 'main.dart';
 
-String pretty(String key) {
-  final s = key
-      .replaceAll('Paise', '')
-      .replaceAllMapped(
-        RegExp('[a-z0-9][A-Z]'),
-        (m) => '${m[0]![0]} ${m[0]![1]}',
-      )
-      .replaceAll('_', ' ');
-  return s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
-}
-
 String recordTitle(RowData r, String fallback) =>
     '${r["entryNumber"] ?? r["poNumber"] ?? r["orderNumber"] ?? r["title"] ?? r["customerName"] ?? r["name"] ?? r["invoiceNumber"] ?? r["code"] ?? r["plan"] ?? r["displayName"] ?? fallback}';
 bool showField(String k) => !RegExp(
@@ -54,27 +43,38 @@ List<Widget> details(RowData r) => [
   for (final e in fieldsOf(r))
     Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Text(e.key, style: const TextStyle(color: Colors.black54)),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              e.value,
-              textAlign: TextAlign.end,
-              style: const TextStyle(fontWeight: FontWeight.w600),
+      child: Builder(
+        builder: (context) => Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Text(
+                e.key,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
             ),
-          ),
-        ],
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                e.value,
+                textAlign: TextAlign.end,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
       ),
     ),
 ];
 
 List<List<Object>> reportGrid(List<RowData> data) {
   if (data.isEmpty) return [];
+  if (data.length == 1 &&
+      data.first.containsKey('grossSalesPaise') &&
+      data.first.containsKey('byPaymentMode'))
+    return SalesSummary(data.first).exportRows();
   if (data.first['orderNumber'] != null &&
       data.first.containsKey('totalPaise')) {
     final sums = [0.0, 0.0, 0.0, 0.0];
@@ -218,13 +218,18 @@ extension Analysis on StationState {
     if (res['saved'] == true) toast('File saved');
   });
   Widget reportBar(List<RowData> data) {
-    final all = rows(records);
+    final all = currentRows;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        child: Column(
+      child: Container(
+        decoration: BoxDecoration(
+          color: panel,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: lineColor),
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(
           children: [
             Row(
               children: [
@@ -232,7 +237,9 @@ extension Analysis on StationState {
                   child: Padding(
                     padding: const EdgeInsets.only(left: 16),
                     child: Text(
-                      '${data.length} records',
+                      page == 'Reports'
+                          ? 'Outlet · All time'
+                          : '${data.length} ${data.length == 1 ? "record" : "records"}',
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
                   ),
@@ -275,30 +282,36 @@ extension Analysis on StationState {
                 children: [
                   Wrap(
                     spacing: 6,
+                    runSpacing: 4,
                     children: [
                       for (final pair in [
                         ('status', selectedStatus),
                         ('orderType', selectedType),
                       ])
                         if (all.any((r) => r[pair.$1] != null))
-                          action('${pretty(pair.$1)} · ${pair.$2}', () async {
-                            final v = await pick<String>(pretty(pair.$1), {
-                              'All': 'All',
-                              for (final r in all)
-                                if (r[pair.$1] != null)
-                                  r[pair.$1].toString(): pretty(
-                                    '${r[pair.$1]}',
-                                  ),
-                            });
-                            if (v != null)
-                              change(() {
-                                if (pair.$1 == 'status') {
-                                  selectedStatus = v;
-                                } else {
-                                  selectedType = v;
-                                }
+                          action(
+                            '${pretty(pair.$1)} · ${pair.$2}',
+                            () async {
+                              final v = await pick<String>(pretty(pair.$1), {
+                                'All': 'All',
+                                for (final r in all)
+                                  if (r[pair.$1] != null)
+                                    r[pair.$1].toString(): pretty(
+                                      '${r[pair.$1]}',
+                                    ),
                               });
-                          }, light: true),
+                              if (v != null)
+                                change(() {
+                                  if (pair.$1 == 'status') {
+                                    selectedStatus = v;
+                                  } else {
+                                    selectedType = v;
+                                  }
+                                });
+                            },
+                            light: true,
+                            compact: true,
+                          ),
                       if (all.every((r) => r['createdAt'] != null))
                         action(
                           range == null
@@ -314,18 +327,22 @@ extension Analysis on StationState {
                             if (value != null) change(() => range = value);
                           },
                           light: true,
+                          compact: true,
+                          icon: Icons.date_range_outlined,
                         ),
                       if (range != null)
                         action(
                           'Clear dates',
                           () => change(() => range = null),
                           light: true,
+                          compact: true,
                         ),
                     ],
                   ),
                 ],
               ),
           ],
+          ),
         ),
       ),
     );

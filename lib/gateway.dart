@@ -1,10 +1,5 @@
 part of 'main.dart';
 
-const gatewayPath = 'payments/razorpay/settings';
-const gatewayPage = 'Razorpay settings';
-bool gatewayAllowed(RowData u) =>
-    u['role'] == 'owner' && u['entitlements']?.contains('settings') == true;
-
 extension Gateway on StationState {
   Future<void> gatewayUpdate(String operation, RowData payload) =>
       guard(() async {

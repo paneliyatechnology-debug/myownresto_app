@@ -2,13 +2,8 @@ part of '../../main.dart';
 
 extension OrderReview on StationState {
   Widget review() {
-    final lines = cart.values;
-    final gst = lines.fold<int>(0, (a, l) => a + tax(l));
-    final base = lines.fold<int>(
-      0,
-      (a, l) => a + gross(l) - (l['inclusive'] ? tax(l) : 0),
-    );
-    final sum = total(lines);
+    final totals = BillTotals.from(cart.values);
+    final sum = totals.payable;
     final byId = {for (final r in rows(state['menu'])) r['id']: r};
     final settle =
         can('settle_bill') && sum > 0 && table?['activeOrderId'] == null;
@@ -141,9 +136,9 @@ extension OrderReview on StationState {
     }
 
     final summary = block([
-      amount('Subtotal', base),
-      amount('GST', gst),
-      if (sum != base + gst) amount('Rounding', sum - base - gst),
+      amount('Subtotal', totals.subtotal),
+      amount('GST', totals.gst),
+      if (totals.rounding != 0) amount('Rounding', totals.rounding),
       amount('Total', sum, finalRow: true),
     ]);
     final buttons = Padding(

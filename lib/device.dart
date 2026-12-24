@@ -172,7 +172,7 @@ extension DeviceTools on StationState {
         action('Merge tables', () async {
           final other = await choose(
             'Move bill to',
-            rows(records)
+            currentRows
                 .where(
                   (t) =>
                       t['id'] != id &&

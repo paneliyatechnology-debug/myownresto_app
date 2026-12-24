@@ -1,35 +1,5 @@
 part of 'main.dart';
 
-RowData effectiveDish(RowData item, DateTime now) {
-  final override = item['outletOverride'];
-  final result = <String, dynamic>{
-    ...item,
-    if (override != null) ...{
-      'isAvailable': override['isAvailable'],
-      'basePricePaise': override['pricePaise'],
-      'discountedPricePaise': null,
-    },
-  };
-  final time =
-      '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-  for (final rule in rows(item['happyHourRules'])) {
-    final from = rule['startTime'].toString(), to = rule['endTime'].toString();
-    final overnight = from.compareTo(to) > 0,
-        early = time.compareTo(to) < 0,
-        started = time.compareTo(from) >= 0;
-    final day = overnight && early ? (now.weekday + 5) % 7 + 1 : now.weekday;
-    if (rule['isActive'] == true &&
-        rule['daysOfWeek'].toString().split(',').contains('$day') &&
-        (overnight ? started || early : started && early)) {
-      result['discountedPricePaise'] = rule['promoPricePaise'];
-      break;
-    }
-  }
-  return result;
-}
-
-String rupees(dynamic p) => p == null ? '' : (p / 100).toStringAsFixed(2);
-
 extension Dishes on StationState {
   Future<void> importDishes() async {
     final scan = await pick('Menu import', {
@@ -230,7 +200,7 @@ extension Dishes on StationState {
             child: ListView(
               shrinkWrap: true,
               children: [
-                for (final r in rows(records))
+                for (final r in currentRows)
                   CheckboxListTile(
                     title: Text(r['name']),
                     value: selected.contains(r['id']),
@@ -348,7 +318,7 @@ extension Dishes on StationState {
             await mutate('menu/items/reorder', {
               'ids': [
                 r['id'],
-                for (final d in rows(records))
+                for (final d in currentRows)
                   if (d['id'] != r['id']) d['id'],
               ],
             });

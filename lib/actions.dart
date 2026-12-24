@@ -1,18 +1,5 @@
 part of 'main.dart';
 
-int paise(String? text) {
-  if (text == null || !RegExp(r'^\d{1,7}(\.\d{1,2})?$').hasMatch(text))
-    throw const FormatException('Enter rupees with up to two decimal places');
-  return (double.parse(text) * 100).round();
-}
-
-num quantity(String? value) {
-  final n = num.tryParse(value ?? '');
-  if (n == null || !n.isFinite || n <= 0 || n > 10000000)
-    throw const FormatException('Enter a positive quantity');
-  return n;
-}
-
 extension Additional on StationState {
   bool editable(RowData r) =>
       user['id'] != r['id'] &&
@@ -192,7 +179,7 @@ extension Additional on StationState {
     });
   });
   List<Widget> tools(List<RowData> list) => [
-    if (rows(records).isNotEmpty &&
+    if (currentRows.isNotEmpty &&
         [
           'Orders',
           'Sales analysis',
@@ -246,7 +233,7 @@ extension Additional on StationState {
       ),
     if (page == 'Journals') action('Post journal', journal),
     if (page == 'Cash sessions' &&
-        !rows(records).any((r) => r['status'] == 'open'))
+        !currentRows.any((r) => r['status'] == 'open'))
       action(
         'Open cash session',
         () => amount(
@@ -588,65 +575,69 @@ extension Additional on StationState {
     final id = r['id'], s = r['status'];
     final due = (r['totalPaise'] ?? 0) - (r['paidPaise'] ?? 0);
     return [
-      if (!['void', 'settled'].contains(s))
-        Wrap(
-          spacing: 6,
-          children: [
-            if (can('void_bill') && (r['paidPaise'] ?? 0) == 0)
-              action(
-                'Void bill',
-                () => form('Void ${r["orderNumber"]}', {
-                  'reason': 'Reason',
-                }, (v) => mutate('orders/$id/void', v)),
-                light: true,
-              ),
-            if (can('settle_bill') && due > 1)
-              action('Split payment', () async {
-                final first = await payment();
-                if (first == null) return;
-                final second = await payment();
-                if (second == null) return;
-                await form('$first + $second', {'value': 'First payment ₹'}, (
-                  v,
-                ) async {
-                  final n = paise(v['value']);
-                  if (n <= 0 || n >= due)
-                    return toast('Enter less than the balance due');
-                  if (!await confirm(
-                    'Confirm payment?',
-                    '$first ${money(n)} + $second ${money(due - n)}',
-                  ))
-                    return;
-                  final key = 'split-$id-$due';
-                  await mutate('payments/settle', {
-                    'orderId': id,
-                    'splits': [
-                      {
-                        'method': first,
-                        'amountPaise': n,
-                        'idempotencyKey': '$key-1',
-                      },
-                      {
-                        'method': second,
-                        'amountPaise': due - n,
-                        'idempotencyKey': '$key-2',
-                      },
-                    ],
-                  }, key: key);
-                });
-              }, light: true),
-          ],
-        ),
-      if (can('refund') && s == 'settled')
-        action('Refund', () async {
-          final p = await choose('Payment', await lookup('payments/order/$id'));
-          if (p != null)
-            await form('Refund', {'value': 'Amount ₹'}, (v) async {
+      if (!['void', 'settled'].contains(s)) ...[
+        if (can('void_bill') && (r['paidPaise'] ?? 0) == 0)
+          action(
+            'Void bill',
+            () => form('Void ${r["orderNumber"]}', {
+              'reason': 'Reason',
+            }, (v) => mutate('orders/$id/void', v)),
+            light: true,
+            compact: true,
+            icon: Icons.cancel_outlined,
+          ),
+        if (can('settle_bill') && due > 1)
+          action('Split payment', () async {
+            final first = await payment();
+            if (first == null) return;
+            final second = await payment();
+            if (second == null) return;
+            await form('$first + $second', {'value': 'First payment ₹'}, (
+              v,
+            ) async {
               final n = paise(v['value']);
-              if (n > 0 && await confirm('Confirm refund?', money(n)))
-                await mutate('payments/${p["id"]}/refund', {'amountPaise': n});
+              if (n <= 0 || n >= due)
+                return toast('Enter less than the balance due');
+              if (!await confirm(
+                'Confirm payment?',
+                '$first ${money(n)} + $second ${money(due - n)}',
+              ))
+                return;
+              final key = 'split-$id-$due';
+              await mutate('payments/settle', {
+                'orderId': id,
+                'splits': [
+                  {
+                    'method': first,
+                    'amountPaise': n,
+                    'idempotencyKey': '$key-1',
+                  },
+                  {
+                    'method': second,
+                    'amountPaise': due - n,
+                    'idempotencyKey': '$key-2',
+                  },
+                ],
+              }, key: key);
             });
-        }, light: true),
+          }, light: true, compact: true, icon: Icons.call_split_rounded),
+      ],
+      if (can('refund') && s == 'settled')
+        action(
+          'Refund',
+          () async {
+            final p = await choose('Payment', await lookup('payments/order/$id'));
+            if (p != null)
+              await form('Refund', {'value': 'Amount ₹'}, (v) async {
+                final n = paise(v['value']);
+                if (n > 0 && await confirm('Confirm refund?', money(n)))
+                  await mutate('payments/${p["id"]}/refund', {'amountPaise': n});
+              });
+          },
+          light: true,
+          compact: true,
+          icon: Icons.replay_rounded,
+        ),
     ];
   }
 }

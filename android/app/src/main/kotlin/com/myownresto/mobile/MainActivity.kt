@@ -122,8 +122,8 @@ class MainActivity:FlutterActivity(){
         }
     }
     override fun onDestroy(){net.unregisterNetworkCallback(callback);super.onDestroy()}
-    fun state()=obj("origin" to getString(R.string.pos_origin),"user" to db.access,"locked" to db.locked(),"menu" to db.cache("menu"),"tables" to db.cache("tables"),
-        "online" to (net.activeNetwork!=null),"pending" to db.bills(true).size,
+    fun state()=obj("version" to BuildConfig.VERSION_NAME, "origin" to getString(R.string.pos_origin),"user" to db.access,"locked" to db.locked(),"menu" to db.cache("menu"),"tables" to db.cache("tables"),
+        "online" to (net.activeNetwork!=null),"pending" to db.pendingCount(),
         "push" to (db.prefs.getString("push","")==db.scope && getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()))
     fun handle(action:String,d:J):Any{
         if(action=="state")return state()
@@ -141,10 +141,10 @@ class MainActivity:FlutterActivity(){
         }
         if(action=="upload"){
             if(db.sync())db.schedule()
-            return obj("user" to db.access,"locked" to db.locked(),"pending" to db.bills(true).size)
+            return obj("user" to db.access,"locked" to db.locked(),"pending" to db.pendingCount())
         }
         if(action=="sync"){
-            if(db.bills(true).isEmpty())db.refreshAccess() else if(db.sync())db.schedule()
+            if(db.pendingCount() == 0)db.refreshAccess() else if(db.sync())db.schedule()
             if(!db.locked())db.loadMenu()
             return state()
         }
@@ -186,7 +186,9 @@ class MainActivity:FlutterActivity(){
                 val lines=b.arr("lines").rows()
                 check(lines.isNotEmpty() && lines.all{it.getInt("quantity")>0} && lines.total()==b.getLong("total")){"Please review totals"}
                 db.save(b)
-                state()
+                // Saving a bill does not change the cached menu or tables.
+                obj("pending" to db.pendingCount(), "online" to (net.activeNetwork != null),
+                    "user" to db.access, "locked" to db.locked())
             }
             "api"->{
                 val path=d.getString("path")

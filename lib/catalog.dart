@@ -66,9 +66,8 @@ extension Catalogue on StationState {
 
   Future<void> chooseService() async {
     final selected = await pick('Order type', {
-      if (has('tables')) 'dine_in': 'Dine-in',
-      'takeout': 'Takeaway',
-      'delivery': 'Delivery',
+      for (final m in business.modes)
+        if (m != 'dine_in' || has('tables')) m: business.modeLabel(m),
     });
     if (selected == null || !mounted) return;
     if (cart.isNotEmpty && mode != selected) {
@@ -90,18 +89,18 @@ extension Catalogue on StationState {
           ? ink
           : Colors.white.withAlpha(22),
       side: const BorderSide(color: apricot),
-      minimumSize: const Size(48, 48),
+      minimumSize: const Size(44, 36),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       foregroundColor: Colors.white,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
     ),
     icon: const Icon(Icons.expand_more, size: 18),
     iconAlignment: IconAlignment.end,
     label: Text(
       mode == 'dine_in'
           ? 'Dine-in · ${table?["code"] ?? table?["name"] ?? "Table"}'
-          : mode == 'takeout'
-          ? 'Takeaway'
-          : 'Delivery',
+          : business.modeLabel(mode),
       maxLines: 1,
     ),
   );
@@ -117,6 +116,7 @@ extension Catalogue on StationState {
         )
         .toList();
     final byId = {for (final item in menu) item['id']: item};
+    final totals = BillTotals.from(cart.values);
     final quantities = <String, int>{};
     for (final l in cart.values) {
       final id = l['itemId'];
@@ -198,10 +198,10 @@ extension Catalogue on StationState {
                     child: AnimatedSwitcher(
                       duration: motion(context),
                       child: FittedBox(
-                        key: ValueKey((count, total(cart.values))),
+                        key: ValueKey((count, totals.payable)),
                         fit: BoxFit.scaleDown,
                         child: Text(
-                          '$count ${count == 1 ? "item" : "items"}  ·  ${money(total(cart.values))}',
+                          '$count ${count == 1 ? "item" : "items"}  ·  ${money(totals.payable)}',
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 15,
@@ -368,8 +368,8 @@ extension Catalogue on StationState {
                                       size: 16,
                                     ),
                                     showCheckmark: false,
-                                    selectedColor: ink,
-                                    backgroundColor: Colors.white,
+                                    selectedColor: nightView ? apricot : ink,
+                                    backgroundColor: panel,
                                     selected: f == active,
                                     label: Text(
                                       f == 'All dishes'
@@ -379,7 +379,9 @@ extension Catalogue on StationState {
                                           : f,
                                     ),
                                     labelStyle: TextStyle(
-                                      color: f == active ? Colors.white : ink,
+                                      color: f == active
+                                          ? (nightView ? night : Colors.white)
+                                          : accentInk,
                                       fontWeight: FontWeight.w600,
                                       fontSize: 13,
                                     ),
@@ -420,38 +422,54 @@ extension Catalogue on StationState {
                                 final scale =
                                     (MediaQuery.textScalerOf(c).scale(16) - 16)
                                         .clamp(0, 80);
-                                return GridView.builder(
-                                  key: ValueKey((active, list, term)),
-                                  keyboardDismissBehavior:
-                                      ScrollViewKeyboardDismissBehavior.onDrag,
-                                  gridDelegate:
-                                      SliverGridDelegateWithFixedCrossAxisCount(
-                                        crossAxisCount: cols,
-                                        crossAxisSpacing: 9,
-                                        mainAxisSpacing: 9,
-                                        mainAxisExtent:
-                                            (list
-                                                ? 94.0
-                                                : ((b.maxWidth -
-                                                                  12 *
-                                                                      (cols -
-                                                                          1)) /
-                                                              cols *
-                                                              .47)
-                                                          .clamp(68, 130) +
-                                                      78) +
-                                            scale * 3,
-                                      ),
-                                  padding: const EdgeInsets.only(
-                                    top: 3,
-                                    bottom: 12,
-                                  ),
-                                  itemCount: items.length,
-                                  itemBuilder: (_, n) => dishTile(
-                                    items[n],
-                                    quantities[items[n]['id']] ?? 0,
-                                    list,
-                                    pinned.contains(items[n]["id"]),
+                                return NotificationListener<UserScrollNotification>(
+                                  onNotification: (n) {
+                                    if (n.metrics.pixels <= 8 && !showCartBar) {
+                                      change(() => showCartBar = true);
+                                    } else if (n.direction ==
+                                            ScrollDirection.reverse &&
+                                        showCartBar) {
+                                      change(() => showCartBar = false);
+                                    } else if (n.direction ==
+                                            ScrollDirection.forward &&
+                                        !showCartBar) {
+                                      change(() => showCartBar = true);
+                                    }
+                                    return false;
+                                  },
+                                  child: GridView.builder(
+                                    key: ValueKey((active, list, term)),
+                                    keyboardDismissBehavior:
+                                        ScrollViewKeyboardDismissBehavior.onDrag,
+                                    gridDelegate:
+                                        SliverGridDelegateWithFixedCrossAxisCount(
+                                          crossAxisCount: cols,
+                                          crossAxisSpacing: 9,
+                                          mainAxisSpacing: 9,
+                                          mainAxisExtent:
+                                              (list
+                                                  ? 94.0
+                                                  : ((b.maxWidth -
+                                                                    12 *
+                                                                        (cols -
+                                                                            1)) /
+                                                                cols *
+                                                                .47)
+                                                            .clamp(68, 130) +
+                                                        78) +
+                                              scale * 3,
+                                        ),
+                                    padding: const EdgeInsets.only(
+                                      top: 3,
+                                      bottom: 12,
+                                    ),
+                                    itemCount: items.length,
+                                    itemBuilder: (_, n) => dishTile(
+                                      items[n],
+                                      quantities[items[n]['id']] ?? 0,
+                                      list,
+                                      pinned.contains(items[n]["id"]),
+                                    ),
                                   ),
                                 );
                               },
@@ -461,7 +479,28 @@ extension Catalogue on StationState {
                         !keyboard &&
                         box.maxHeight > 155 &&
                         (!short || count > 0))
-                      footer,
+                      AnimatedSize(
+                        duration: motion(context, 220),
+                        curve: Curves.easeOutCubic,
+                        alignment: Alignment.topCenter,
+                        child: AnimatedSlide(
+                          duration: motion(context, 220),
+                          curve: Curves.easeOutCubic,
+                          offset: showCartBar
+                              ? Offset.zero
+                              : const Offset(0, 1.3),
+                          child: AnimatedOpacity(
+                            duration: motion(context, 180),
+                            opacity: showCartBar ? 1.0 : 0.0,
+                            child: showCartBar
+                                ? Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: footer,
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -470,12 +509,12 @@ extension Catalogue on StationState {
               Container(
                 width: 288,
                 padding: const EdgeInsets.all(14),
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  border: Border(left: BorderSide(color: edge)),
+                decoration: BoxDecoration(
+                  color: panel,
+                  border: Border(left: BorderSide(color: lineColor)),
                 ),
                 child: Material(
-                  color: Colors.white,
+                  color: panel,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -497,12 +536,7 @@ extension Catalogue on StationState {
                       ),
                       const SizedBox(height: 5),
                       Text(
-                        table?['name'] ??
-                            (mode == 'takeout'
-                                ? 'Takeaway'
-                                : mode == 'delivery'
-                                ? 'Delivery'
-                                : 'Dine-in'),
+                        table?['name'] ?? business.modeLabel(mode),
                         style: const TextStyle(color: muted),
                       ),
                       const Divider(),
@@ -539,17 +573,7 @@ extension Catalogue on StationState {
                         Row(
                           children: [
                             const Expanded(child: Text('Before GST')),
-                            Text(
-                              money(
-                                cart.values.fold<int>(
-                                  0,
-                                  (a, l) =>
-                                      a +
-                                      gross(l) -
-                                      (l['inclusive'] == true ? tax(l) : 0),
-                                ),
-                              ),
-                            ),
+                            Text(money(totals.subtotal)),
                           ],
                         ),
                         const SizedBox(height: 6),
@@ -557,11 +581,7 @@ extension Catalogue on StationState {
                         Row(
                           children: [
                             const Expanded(child: Text('GST')),
-                            Text(
-                              money(
-                                cart.values.fold<int>(0, (a, l) => a + tax(l)),
-                              ),
-                            ),
+                            Text(money(totals.gst)),
                           ],
                         ),
                         const SizedBox(height: 14),
@@ -587,6 +607,7 @@ extension Catalogue on StationState {
       return;
     }
     change(() {
+      showCartBar = true;
       if (--lines.first.value['quantity'] == 0) cart.remove(lines.first.key);
       if (cart.isEmpty && category == 'In bill') category = '';
     });
@@ -717,13 +738,18 @@ extension Catalogue on StationState {
       ],
     );
     return Material(
-      color: qty > 0 ? mint : Colors.white,
+      color: qty > 0
+          ? (nightView ? const Color(0xff1c3a2e) : mint)
+          : panel,
       elevation: qty > 0 ? 3 : 1,
-      shadowColor: ink.withAlpha(42),
+      shadowColor: Colors.black.withAlpha(nightView ? 80 : 42),
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(19),
-        side: BorderSide(color: qty > 0 ? jade : edge, width: qty > 0 ? 2 : 1),
+        side: BorderSide(
+          color: qty > 0 ? (nightView ? apricot : jade) : lineColor,
+          width: qty > 0 ? 2 : 1,
+        ),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(

@@ -1,6 +1,19 @@
 # MyOwnRestoApp
 
-Open this directory as a Flutter project. The UI lives in lib/main.dart and lib/operations.dart. The Android implementation in android/app/src/main/kotlin/com/myownresto/mobile uses a MethodChannel to access the POS API, Android SQLite, JobScheduler and Firebase Messaging. It does not load a website, execute JavaScript or bundle a React build.
+Open this directory as a Flutter project. Android connects to the POS API, SQLite, JobScheduler and Firebase Messaging through a MethodChannel.
+
+## Code map
+
+- `lib/main.dart` owns the station lifecycle, navigation and session. Screen extensions share the station state. Shared controls live in `lib/ui`.
+- `lib/core/access_policy.dart` defines routes, entitlements and permission checks. Server-side authorization remains authoritative.
+- `lib/data/pos_client.dart` scopes native calls to a staff session. Identical in-flight GETs share work. Writes always run independently.
+- `lib/data/records_repository.dart` reads and shapes records. `lib/requests.dart` checks the screen generation and session before committing results.
+- `lib/features/billing` contains cart rules, paise arithmetic and billing actions. Keep tax and rounding consistent with the Android validator.
+- `android/app/src/main/kotlin/com/myownresto/mobile` owns offline persistence and sync. A successful local save returns a state patch. Login and full sync return complete snapshots.
+
+## Review checks
+
+Run the commands below before delivery. The Flutter tests mock the platform channel. On Android also check an offline bill, restart, reconnect and verify one order, KOT and payment. Confirm that switching staff clears the cart and that a different outlet cannot see the previous queue.
 
 ## Build
 

@@ -1,107 +1,6 @@
 part of 'main.dart';
 
-const localPages = {'Apps', 'Billing', 'Review bill', 'Settings'};
-const routes = <String, (String, String, String)>{
-  ...moreRoutes,
-  'Dashboard': (
-    'home',
-    'view_reports create_order settle_bill',
-    'orders?view=dashboard',
-  ),
-  'Orders': (
-    'orders',
-    'view_reports settle_bill',
-    'orders?view=history&limit=100',
-  ),
-  'Kitchen': ('kds', 'update_kds', 'kds/kots'),
-  'Tables': ('tables', 'manage_outlets edit_menu create_order', 'tables/live'),
-  'Bookings': ('bookings', 'manage_bookings', 'waitlist/board'),
-  'Online orders': (
-    'online_orders',
-    'create_order settle_bill',
-    'online-orders?view=queue',
-  ),
-  'QR codes': ('online_orders', 'edit_menu', 'qr-codes'),
-  'Menu': ('menu', 'edit_menu', 'menu/items'),
-  'Ingredients': ('inventory', 'manage_stock', 'inventory/ingredients'),
-  'Purchase orders': ('inventory', 'manage_stock', 'purchase-orders'),
-  'Suppliers': ('inventory', 'manage_stock', 'suppliers'),
-  'Shifts': ('inventory', 'manage_stock', 'shifts'),
-  'Recipes': ('inventory', 'manage_stock', 'recipes'),
-  'Customers': ('loyalty', 'view_reports', 'customers'),
-  'Reports': ('reports', 'view_reports', 'reports/summary'),
-  'GST': ('reports', 'view_reports', 'reports/gst'),
-  'Accounts': ('accounting', 'view_reports', 'accounting/accounts'),
-  'Journals': ('accounting', 'view_reports', 'accounting/journals'),
-  'Expenses': ('expenses', 'view_reports', 'expenses'),
-  'Outlets': ('multi_outlet', 'manage_outlets', 'outlets'),
-  'Transfers': ('multi_outlet', 'manage_outlets', 'multi-outlet/transfers'),
-  'Aggregator orders': (
-    'aggregators',
-    'create_order',
-    'growth/aggregator/orders',
-  ),
-  'Coupons': ('adstudio', 'view_reports', 'adstudio/coupons'),
-  'Campaigns': ('adstudio', 'view_reports', 'adstudio/campaigns'),
-  'Kiosk': ('kiosk', 'manage_devices', 'kiosk/config'),
-  'Staff': ('staff', 'manage_staff', 'staff'),
-  'Roles': ('roles', 'manage_staff', 'permissions/matrix'),
-  'Plan history': ('subscription', '', 'saas/history?view=plans'),
-  'Payments': ('subscription', '', 'saas/history?view=payments'),
-};
-
 extension Operations on StationState {
-  Future<void> load(String name, {bool poll = false}) async {
-    if (!mayOpen(user, name) ||
-        page != name ||
-        (locked && !ownerBilling(user, name)))
-      return;
-    final ticket = ++generation;
-    final before = scope;
-    loading = true;
-    try {
-      final result = name == 'Sync'
-          ? rows(await call('history'))
-          : await fetchRows(name);
-      if (ticket != generation || scope != before || !mounted) return;
-      if (poll && error.isEmpty && jsonEncode(records) == jsonEncode(result)) {
-        quietPolls = (quietPolls + 1).clamp(0, 2);
-        return;
-      }
-      quietPolls = 0;
-      if (mounted &&
-          ticket == generation &&
-          before == scope &&
-          mayOpen(user, name))
-        change(() {
-          records = result;
-          error = '';
-        });
-    } catch (e) {
-      if (mounted && ticket == generation) {
-        if (poll) quietPolls = (quietPolls + 1).clamp(0, 2);
-        failed(e);
-      }
-    } finally {
-      if (ticket == generation) loading = false;
-    }
-  }
-
-  Future<void> mutate(
-    String path,
-    RowData payload, {
-    String method = 'POST',
-    String? key,
-  }) => guard(() async {
-    if (!mayOpen(user, page) || (locked && !ownerBilling(user, page))) return;
-    await api(path, method: method, body: payload, key: key);
-    if (path.startsWith('menu/')) {
-      await refreshCatalog();
-    } else {
-      await load(page);
-    }
-    toast('Saved');
-  });
   Future<void> form(
     String title,
     Map<String, String> fields,
@@ -158,9 +57,13 @@ extension Operations on StationState {
     }
   }
 
-  Widget settings() => ListView(
-    padding: const EdgeInsets.all(12),
-    children: [
+  Widget settings() => Align(
+    alignment: Alignment.topCenter,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 780),
+      child: ListView(
+        padding: const EdgeInsets.all(12),
+        children: [
       Spotlight(
         locked ? 'Licence needs renewal' : 'My workspace',
         user['name'] ?? 'Workspace',
@@ -173,11 +76,11 @@ extension Operations on StationState {
         ].whereType<String>().map(pretty).join('  ·  '),
         icon: locked ? Icons.lock_clock_outlined : Icons.person_outline_rounded,
       ),
-      const Padding(
-        padding: EdgeInsets.only(bottom: 8),
+      Padding(
+        padding: const EdgeInsets.only(bottom: 8),
         child: Text(
-          'MyOwnResto · 2.7.1',
-          style: TextStyle(fontSize: 12, color: muted),
+          ['MyOwnResto', state['version']].whereType<String>().join(' · '),
+          style: const TextStyle(fontSize: 12, color: muted),
         ),
       ),
       if (user['role'] == 'owner' || mayOpen(user, 'Printers') && !locked)
@@ -206,9 +109,12 @@ extension Operations on StationState {
       block([
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          secondary: const Icon(Icons.dark_mode_outlined),
-          title: const Text('Night shift'),
-          subtitle: const Text('Dark surfaces for billing and kitchen'),
+          secondary: Icon(
+            dim ? Icons.dark_mode_rounded : Icons.light_mode_outlined,
+            color: accentInk,
+          ),
+          title: const Text('Dark mode'),
+          subtitle: const Text('Full dark theme across the entire app'),
           value: dim,
           onChanged: (v) => change(() => dim = v),
         ),
@@ -255,24 +161,18 @@ extension Operations on StationState {
           guard(() async {
             timer?.cancel();
             apply(await call('logout'));
-            table = null;
-            typeReset();
             pin.clear();
             phone.clear();
           });
       }),
-    ],
+        ],
+      ),
+    ),
   );
-  void typeReset() {
-    mode = 'takeout';
-    query = '';
-    records = null;
-  }
-
   Widget operations() {
     if (page == 'Settings') return settings();
     if (page == 'Apps') return apps();
-    final list = filtered(rows(records))
+    final list = filtered(currentRows)
         .where(
           (r) =>
               filter.isEmpty ||
@@ -296,7 +196,7 @@ extension Operations on StationState {
           '${list.length} orders displayed',
         ),
 
-      if (page == 'Orders' && !fullHistory && rows(records).length >= 100)
+      if (page == 'Orders' && !fullHistory && currentRows.length >= 100)
         block([
           const Text('Filters and downloads cover the latest 100 orders.'),
           action(
@@ -412,7 +312,10 @@ extension Operations on StationState {
             'name': 'Name',
           }, (v) => mutate('menu/categories', v)),
         ),
-      if (page != gatewayPage && records != null && rows(records).isNotEmpty)
+      if (page != 'Reports' &&
+          page != gatewayPage &&
+          records != null &&
+          currentRows.isNotEmpty)
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: TextFormField(
@@ -451,50 +354,68 @@ extension Operations on StationState {
           ),
         ),
     ];
-    final columns =
-        [
-          'Orders',
-          'Kitchen',
-          'Tables',
-          'Menu',
-          'Bookings',
-          'Online orders',
-          'Dashboard',
-        ].contains(page)
-        ? ((MediaQuery.sizeOf(context).width -
-                      (MediaQuery.sizeOf(context).width >= 600 ? 84 : 0)) /
-                  320)
-              .floor()
-              .clamp(1, 4)
-        : 1;
-    return RefreshIndicator(
-      onRefresh: () => load(page),
-      child: ListView.builder(
-        // Expansion panels and horizontal lists must have their own storage keys.
-        // The vertical list stores a double here, not a panel's bool.
-        key: PageStorageKey(page),
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(10),
-        itemCount: controls.length + (list.length / columns).ceil(),
-        itemBuilder: (_, i) {
-          if (i < controls.length) return controls[i];
-          final start = (i - controls.length) * columns;
-          if (columns == 1) return record(list[start]);
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (var n = 0; n < columns; n++) ...[
-                if (n > 0) const SizedBox(width: 12),
-                Expanded(
-                  child: start + n < list.length
-                      ? record(list[start + n])
-                      : const SizedBox.shrink(),
-                ),
-              ],
-            ],
-          );
-        },
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final singlePanel = [
+          'Reports',
+          'Printers',
+          'Sync',
+          'Plans',
+          'Billing details',
+          'My plan',
+          gatewayPage,
+          'AI assistant',
+          'Kiosk',
+          'Extended cloud sync',
+        ].contains(page);
+        final maxW = singlePanel
+            ? (page == 'Reports' || page == 'Plans' ? 1080.0 : 820.0)
+            : double.infinity;
+        final effectiveWidth = constraints.maxWidth.clamp(0.0, maxW);
+        final columns = singlePanel
+            ? 1
+            : ((effectiveWidth - 8) /
+                      (312 *
+                          (MediaQuery.textScalerOf(context).scale(14) / 14)
+                              .clamp(1.0, 1.6)))
+                  .floor()
+                  .clamp(1, 4);
+        return Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxW),
+            child: RefreshIndicator(
+              onRefresh: () => load(page),
+              child: ListView.builder(
+                // Expansion panels and horizontal lists must have their own storage keys.
+                // The vertical list stores a double here, not a panel's bool.
+                key: PageStorageKey(page),
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(10),
+                itemCount: controls.length + (list.length / columns).ceil(),
+                itemBuilder: (_, i) {
+                  if (i < controls.length) return controls[i];
+                  final start = (i - controls.length) * columns;
+                  if (columns == 1) return record(list[start]);
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (var n = 0; n < columns; n++) ...[
+                        if (n > 0) const SizedBox(width: 12),
+                        Expanded(
+                          child: start + n < list.length
+                              ? record(list[start + n])
+                              : const SizedBox.shrink(),
+                        ),
+                      ],
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -528,6 +449,26 @@ extension Operations on StationState {
     },
   );
   Widget record(RowData r) {
+    if (page == 'Reports' && r.containsKey('grossSalesPaise'))
+      return SalesOverview(
+        SalesSummary(r),
+        activeTab: reportTab,
+        onTab: (t) => change(() => reportTab = t),
+        quickReports: [
+          for (final entry in <(String, IconData)>[
+            ('Sales analysis', Icons.insights_rounded),
+            ('GST', Icons.percent_rounded),
+            ('Expenses', Icons.wallet_outlined),
+            ('Consolidated sales', Icons.domain_outlined),
+            ('Trial balance', Icons.balance_outlined),
+            ('Financial statements', Icons.article_outlined),
+            ('Cash sessions', Icons.point_of_sale_outlined),
+            ('Reconciliation', Icons.fact_check_outlined),
+          ])
+            if (mayOpen(user, entry.$1))
+              (entry.$1, entry.$2, () => open(entry.$1)),
+        ],
+      );
     if (page == 'Payments') return paymentCard(r);
     if (page == gatewayPage) return gatewayPanel(r);
     if (page == 'Plans')
@@ -666,7 +607,7 @@ extension Operations on StationState {
             mode = 'dine_in';
             open('Billing');
           }),
-      ], color: s == 'free' ? mint : Colors.white);
+      ], color: s == 'free' ? (nightView ? darkSurfaceAlt : mint) : panel);
     if (page == 'Orders' || page == 'Dashboard') return order(r);
     if (page == 'Kitchen') return kitchenTicket(r);
     if (page == 'Bookings') {
@@ -745,71 +686,255 @@ extension Operations on StationState {
 
   Widget order(RowData r) {
     final id = r['id'], due = (r['totalPaise'] ?? 0) - (r['paidPaise'] ?? 0);
-    final status = pretty(r['status'] ?? 'open');
+    final rawStatus = (r['status'] ?? 'open').toString();
+    final status = pretty(rawStatus);
+    final settled = rawStatus == 'settled';
+    final voided = rawStatus == 'void';
+    final statusBg = settled
+        ? (nightView ? const Color(0xff193b2c) : mint)
+        : voided
+        ? (nightView ? const Color(0xff3f1d1d) : const Color(0xfffce1df))
+        : (nightView ? const Color(0xff3b2d18) : const Color(0xffffead8));
+    final statusFg = settled
+        ? (nightView ? const Color(0xff7ee2a8) : ink)
+        : voided
+        ? (nightView ? const Color(0xffff8a80) : const Color(0xffb42318))
+        : (nightView ? apricot : rust);
+    final paymentMode = r['paymentMode']?.toString();
+    final orderType = [
+      pretty(r['orderType'] ?? ''),
+      r['tableCode'],
+    ].whereType<String>().where((s) => s.isNotEmpty).join(' · ');
     return block([
       Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: Text(
-              '${r["orderNumber"]}',
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: statusBg,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(
+              settled
+                  ? Icons.check_circle_outline_rounded
+                  : voided
+                  ? Icons.block_rounded
+                  : Icons.receipt_long_rounded,
+              size: 19,
+              color: statusFg,
             ),
           ),
-          heading(money(r['totalPaise'] ?? 0)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${r["orderNumber"]}',
+                  style: const TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.2,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  displayValue('createdAt', r['createdAt'] ?? ''),
+                  style: const TextStyle(color: muted, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                money(r['totalPaise'] ?? 0),
+                style: TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w800,
+                  color: voided ? captionInk : accentInk,
+                  decoration: voided ? TextDecoration.lineThrough : null,
+                ),
+              ),
+              if (due > 0 && !voided)
+                Text(
+                  'Due ${money(due)}',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: nightView ? apricot : rust,
+                  ),
+                )
+              else if (settled)
+                Text(
+                  'Paid',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: nightView ? const Color(0xff7ee2a8) : jade,
+                  ),
+                ),
+            ],
+          ),
         ],
       ),
-      const SizedBox(height: 6),
+      const SizedBox(height: 8),
       Wrap(
         spacing: 6,
+        runSpacing: 4,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          Chip(
-            label: Text(status),
-            backgroundColor: status == 'Settled'
-                ? mint
-                : const Color(0xffffead8),
-            visualDensity: VisualDensity.compact,
+          Container(
+            decoration: BoxDecoration(
+              color: statusBg,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: statusFg,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  status,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: statusFg,
+                  ),
+                ),
+              ],
+            ),
           ),
-          Text(
-            [
-              pretty(r['orderType'] ?? ''),
-              r['tableCode'],
-            ].whereType<String>().join(' · '),
-          ),
+          if (orderType.isNotEmpty)
+            Container(
+              decoration: BoxDecoration(
+                color: subPanel,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: lineColor),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              child: Text(
+                orderType,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: labelInk,
+                ),
+              ),
+            ),
+          if (paymentMode != null && paymentMode.isNotEmpty)
+            Container(
+              decoration: BoxDecoration(
+                color: subPanel,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              child: Text(
+                paymentMode == 'upi' ? 'UPI' : pretty(paymentMode),
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: captionInk,
+                ),
+              ),
+            ),
         ],
       ),
-      Text(
-        displayValue('createdAt', r['createdAt'] ?? ''),
-        style: const TextStyle(color: muted, fontSize: 12),
+      const Padding(
+        padding: EdgeInsets.only(top: 6),
+        child: Divider(height: 1),
       ),
       ExpansionTile(
         key: PageStorageKey(('actions', scope, id)),
         tilePadding: EdgeInsets.zero,
-        title: const Text('Bill & actions'),
-        children: [
-          ...orderActions(r),
-          if (can('settle_bill') && r['status'] != 'void')
-            action('Download bill PDF', () => saveInvoice(r), light: true),
-          if (can('settle_bill'))
-            action('Print bill', () => printBill(r), light: true),
-          ...deviceActions(r),
-          action(
-            'View items',
-            () => guard(() async {
-              final data = await api('orders/$id/items');
-              await pick('Order items', {
-                for (final l in rows(data is List ? data : data['items']))
-                  l: '${l["quantity"]} × ${l["itemName"]}',
-              });
-            }),
-            light: true,
-          ),
-          if (billing && ['open', 'kot_sent'].contains(r['status']))
-            action(
-              'Send pending KOT',
-              () => mutate('orders/$id/kot', {}, key: 'kot-${stamp()}'),
-              light: true,
+        dense: true,
+        minTileHeight: 38,
+        title: const Row(
+          children: [
+            Icon(Icons.tune_rounded, size: 15, color: jade),
+            SizedBox(width: 6),
+            Text(
+              'Bill & actions',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
             ),
+          ],
+        ),
+        children: [
+          LayoutBuilder(
+            builder: (context, box) {
+              final buttons = <Widget>[
+                ...orderActions(r),
+                if (can('settle_bill') && r['status'] != 'void')
+                  action(
+                    'Download bill PDF',
+                    () => saveInvoice(r),
+                    light: true,
+                    compact: true,
+                    icon: Icons.picture_as_pdf_outlined,
+                  ),
+                if (can('settle_bill'))
+                  action(
+                    'Print bill',
+                    () => printBill(r),
+                    light: true,
+                    compact: true,
+                    icon: Icons.print_outlined,
+                  ),
+                ...deviceActions(r),
+                action(
+                  'View items',
+                  () => guard(() async {
+                    final data = await api('orders/$id/items');
+                    await pick('Order items', {
+                      for (final l in rows(data is List ? data : data['items']))
+                        l: '${l["quantity"]} × ${l["itemName"]}',
+                    });
+                  }),
+                  light: true,
+                  compact: true,
+                  icon: Icons.list_alt_rounded,
+                ),
+                if (billing && ['open', 'kot_sent'].contains(r['status']))
+                  action(
+                    'Send pending KOT',
+                    () => mutate('orders/$id/kot', {}, key: 'kot-${stamp()}'),
+                    light: true,
+                    compact: true,
+                    icon: Icons.soup_kitchen_outlined,
+                  ),
+              ];
+              final count =
+                  (box.maxWidth /
+                          (128 *
+                              MediaQuery.textScalerOf(context).scale(13) /
+                              13))
+                      .floor()
+                      .clamp(2, 4);
+              return Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final button in buttons)
+                    SizedBox(
+                      width: (box.maxWidth - 6 * (count - 1)) / count,
+                      child: button,
+                    ),
+                ],
+              );
+            },
+          ),
         ],
       ),
       if (can('settle_bill') &&

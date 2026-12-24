@@ -6,6 +6,7 @@ plugins {
 
 val keys = file(System.getenv("POS_SIGNING_DIR") ?: (System.getProperty("user.home") + "/.config/myownresto/android"))
 android {
+    buildFeatures { buildConfig = true }
     namespace = "com.myownresto.mobile"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion

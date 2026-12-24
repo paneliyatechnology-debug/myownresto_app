@@ -59,6 +59,18 @@ class Store private constructor(val ctx:Context):SQLiteOpenHelper(ctx,"native.db
     fun refreshAccess(expected:J=access) {
         val a=request("saas/access") as J
         for(k in listOf("tenantId","outletId","id"))check(a.getString(k)==expected.getString(k)){"Workspace changed. Sign in again."}
+        if(!a.has("outletType") || a.str("outletType").isEmpty()){
+            runCatching {
+                val outletId=a.str("outletId")
+                val list=request("outlets")
+                if(list is JSONArray){
+                    list.rows().firstOrNull{it.str("id")==outletId}?.let { o ->
+                        o.str("outletType").takeIf{it.isNotEmpty()}?.let{a.put("outletType",it)}
+                        o.optJSONObject("settingsOverrides")?.let{a.put("settingsOverrides",it)}
+                    }
+                }
+            }
+        }
         prefs.edit().putString("access",a.toString()).commit()
     }
     fun logout(){
@@ -130,8 +142,18 @@ class Store private constructor(val ctx:Context):SQLiteOpenHelper(ctx,"native.db
             if(has("tables"))cache("tables",(request("tables/live") as J).arr("tables"))
         }
     }
+    // Keep the queue predicate identical for reads and counts.
+    private val pendingFilter = "scope=? AND stage<3"
+
+    fun pendingCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM bills WHERE $pendingFilter", arrayOf(scope)
+    ).use { cursor ->
+        cursor.moveToFirst()
+        cursor.getInt(0)
+    }
+
     fun bills(pending:Boolean=false):List<J>{
-        val query="SELECT id,body,stage,remote,error FROM bills WHERE scope=?"+(if(pending)" AND stage<3 ORDER BY rowid" else " ORDER BY rowid DESC LIMIT 200")
+        val query="SELECT id,body,stage,remote,error FROM bills WHERE "+(if(pending)"$pendingFilter ORDER BY rowid" else "scope=? ORDER BY rowid DESC LIMIT 200")
         return readableDatabase.rawQuery(query,arrayOf(scope)).use{c->
             buildList {while(c.moveToNext())add(J(c.getString(1)).put("id",c.getString(0)).put("stage",c.getInt(2)).put("remote",c.getString(3)).put("error",c.getString(4)))}
         }

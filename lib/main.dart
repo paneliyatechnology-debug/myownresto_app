@@ -1,21 +1,40 @@
 import 'dart:async';
-
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
-
 import 'dart:convert';
 
-import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
+import 'package:collection/collection.dart';
 import 'package:excel/excel.dart' as xl;
-import 'package:pdf/widgets.dart' as pw;
+import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart' show Printing;
 import 'package:qr/qr.dart';
 import 'package:razorpay_flutter/razorpay_flutter.dart';
-import 'package:printing/printing.dart' show Printing;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'core/access_policy.dart';
+import 'core/business_profile.dart';
+import 'core/data.dart';
+import 'data/pos_client.dart';
+import 'data/records_repository.dart';
+import 'features/billing/cart.dart';
+import 'features/billing/pricing.dart';
+
+export 'core/access_policy.dart';
+export 'core/business_profile.dart';
+export 'core/data.dart';
+export 'data/pos_client.dart';
+export 'data/records_repository.dart';
+export 'features/billing/cart.dart';
+export 'features/billing/pricing.dart';
+
 part 'design.dart';
+part 'ui/station_controls.dart';
+part 'features/billing/billing_actions.dart';
 part 'features/billing/picker.dart';
 part 'features/order/review.dart';
 part 'features/kitchen/tickets.dart';
@@ -30,27 +49,12 @@ part 'operations.dart';
 part 'access.dart';
 part 'actions.dart';
 part 'reports.dart';
+part 'features/reports/summary.dart';
 part 'device.dart';
 part 'invoices.dart';
 
-typedef RowData = Map<String, dynamic>;
-const channel = MethodChannel('myownresto/pos');
-String money(num p) => '₹${(p / 100).toStringAsFixed(2)}';
-List<RowData> rows(dynamic v) =>
-    v is List ? v.whereType<RowData>().toList() : [];
-int price(RowData i) => i['discountedPricePaise'] ?? i['basePricePaise'] ?? 0;
-int gross(RowData l) => l['unitPricePaise'] * l['quantity'];
-int tax(RowData l) =>
-    (gross(l) * l['rate'] / (l['inclusive'] ? 100 + l['rate'] : 100)).round();
-int total(Iterable<RowData> lines) =>
-    ((lines.fold<int>(
-              0,
-              (a, l) => a + gross(l) + (l['inclusive'] ? 0 : tax(l)),
-            ) +
-            50) ~/
-        100) *
-    100;
-String stamp() => DateTime.now().microsecondsSinceEpoch.toString();
+final nightMode = ValueNotifier<bool>(false);
+
 void main() => runApp(const Resto());
 
 class Resto extends StatefulWidget {
@@ -74,11 +78,16 @@ class _RestoState extends State<Resto> {
 
   @override
   Widget build(BuildContext context) => ProviderScope(
-    child: MaterialApp.router(
-      routerConfig: router,
-      title: 'MyOwnResto',
-      debugShowCheckedModeBanner: false,
-      theme: stationTheme(),
+    child: ValueListenableBuilder<bool>(
+      valueListenable: nightMode,
+      builder: (_, dark, _) => MaterialApp.router(
+        routerConfig: router,
+        title: 'MyOwnResto',
+        debugShowCheckedModeBanner: false,
+        theme: stationTheme(),
+        darkTheme: stationDarkTheme(),
+        themeMode: dark ? ThemeMode.dark : ThemeMode.light,
+      ),
     ),
   );
 }
@@ -105,22 +114,31 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
       category = '';
   RowData? table;
   final photos = DishImages();
-  bool compactMenu = false, showPin = false;
-  String appGroup = '';
+  bool compactMenu = false, showPin = false, showCartBar = true;
+  String appGroup = '', reportTab = 'Overview', reportPeriod = 'All time';
+  String? outletTypeOverride;
+  RowData? outletSettingsOverride;
+  bool outletTypeLoaded = false;
+  BusinessProfile get business => BusinessProfile.from(
+    user,
+    outletType: outletTypeOverride,
+    settings: outletSettingsOverride,
+  );
   final cart = <String, RowData>{};
-  dynamic records;
+  List<RowData>? records;
+  List<RowData> get currentRows => records ?? const [];
   Timer? timer, accessTimer;
   DateTimeRange? range;
   String selectedStatus = 'All', selectedType = 'All';
-  bool dim = false;
-  bool get nightView =>
-      dim &&
-      signed &&
-      !locked &&
-      ['Billing', 'Review bill', 'Kitchen'].contains(page);
-  Color get panel => nightView ? const Color(0xff15352b) : Colors.white;
-  Color get labelInk => nightView ? Colors.white : soot;
-  Color get captionInk => nightView ? const Color(0xffb9d3c7) : muted;
+  bool get dim => nightMode.value;
+  set dim(bool v) => nightMode.value = v;
+  bool get nightView => nightMode.value;
+  Color get panel => nightView ? darkSurface : Colors.white;
+  Color get subPanel => nightView ? darkSurfaceAlt : sidePaper;
+  Color get lineColor => nightView ? darkEdge : edge;
+  Color get labelInk => nightView ? darkText : soot;
+  Color get captionInk => nightView ? darkMuted : muted;
+  Color get accentInk => nightView ? apricot : ink;
   int scanId = 0;
   int generation = 0;
   bool loading = false;
@@ -139,34 +157,52 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
   int get pending => state['pending'] ?? 0;
   String get landing => billing
       ? 'Billing'
-      : allowed('kds', 'update_kds')
+      : allowed('kds', 'update_kds') && business.kitchen
       ? 'Kitchen'
       : 'Apps';
-  Future<dynamic> call(String method, [RowData data = const {}]) async =>
-      jsonDecode(
-        (await channel.invokeMethod<String>(
-          method,
-          jsonEncode({...data, 'scope': scope}),
-        ))!,
-      );
-  final pool = RequestPool();
+  late PosClient _client = PosClient(scope);
+  Future<dynamic> call(String method, [RowData data = const {}]) =>
+      _client.call(method, data);
+  Future<dynamic> api(
+    String path, {
+    String method = 'GET',
+    RowData? body,
+    String? key,
+  }) => _client.api(path, method: method, body: body, key: key);
   bool checking = false;
   int quietPolls = 0;
   bool fullHistory = false;
   DateTime? nextCheck;
-  void apply(dynamic next) {
-    if (mounted)
-      setState(() {
-        if (user['id'] != next['user']?['id']) {
-          photos.clear();
-          category = "";
-          appGroup = "";
-          pool.clear();
-          nextCheck = null;
-        }
-        state = next;
-        user = state['user'] ?? {};
-      });
+  void apply(RowData next) {
+    change(() {
+      final previous = scope;
+      state = next;
+      user = state['user'] ?? {};
+      if (previous == scope) return;
+      _client.close();
+      _client = PosClient(scope);
+      timer?.cancel();
+      generation++;
+      loading = false;
+      photos.clear();
+      category = appGroup = filter = query = '';
+      range = null;
+      fullHistory = false;
+      selectedStatus = selectedType = 'All';
+      nextCheck = null;
+      records = null;
+      mode = business.firstMode;
+      if (business.type == 'dine_in' &&
+          outletTypeOverride == null &&
+          user['outletType'] == null) {
+        mode = 'takeout';
+      }
+      outletTypeOverride = null;
+      outletSettingsOverride = null;
+      outletTypeLoaded = false;
+      cart.clear();
+      table = null;
+    });
   }
 
   void toast(String s) {
@@ -182,21 +218,7 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
         ? e.message ?? 'Request failed'
         : e.toString();
     if (e is PlatformException && e.code == '401') {
-      setState(() {
-        photos.clear();
-        category = '';
-        appGroup = '';
-        user = {};
-        timer?.cancel();
-        generation++;
-        records = null;
-        filter = "";
-        query = "";
-        mode = "takeout";
-        category = '';
-        cart.clear();
-        table = null;
-      });
+      apply({});
     }
     setState(() => error = msg);
   }
@@ -207,10 +229,11 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
       busy = true;
       error = '';
     });
+    final session = _client;
     try {
       await f();
     } catch (e) {
-      failed(e);
+      if (session == _client) failed(e);
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -218,18 +241,19 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
 
   Future<void> sync({bool manual = false, bool uploadOnly = false}) async {
     if (!signed || syncing) return;
-    final old = scope;
+    final session = _client;
     setState(() => syncing = true);
     try {
       final s = await call(uploadOnly ? 'upload' : 'sync');
+      if (!mounted || session != _client) return;
       nextCheck = DateTime.now().add(const Duration(seconds: 30));
-      if (old != scope) return;
       apply(uploadOnly ? {...state, ...s as RowData} : s);
       if (!mayOpen(user, page)) open(landing);
       if (manual) toast(pending == 0 ? 'Up to date' : 'Check pending bills');
       if (page == 'Sync') await load(page);
     } catch (e) {
-      if (old == scope && (manual || e is PlatformException && e.code == '401'))
+      if (session == _client &&
+          (manual || e is PlatformException && e.code == '401'))
         failed(e);
     } finally {
       if (mounted) setState(() => syncing = false);
@@ -256,7 +280,11 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
         if (signed) await call('alerts', {'auto': true});
         if (state['online'] == true) return;
       }
-      if (signed) apply(await call('state'));
+      if (signed) {
+        final session = _client;
+        final snapshot = await session.call('state');
+        if (session == _client) apply(snapshot);
+      }
     });
     guard(() async {
       apply(await call('state'));
@@ -283,98 +311,12 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
     phone.dispose();
     pin.dispose();
     channel.setMethodCallHandler(null);
+    _client.close();
     WidgetsBinding.instance.removeObserver(this);
     accessTimer?.cancel();
     super.dispose();
   }
 
-  Future<T?> pick<T>(String title, Map<T, String> values) =>
-      showModalBottomSheet<T>(
-        context: context,
-        useSafeArea: true,
-        showDragHandle: true,
-        builder: (c) => SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              ListTile(title: heading(title)),
-              for (final v in values.entries)
-                ListTile(
-                  title: Text(v.value),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => Navigator.pop(c, v.key),
-                ),
-            ],
-          ),
-        ),
-      );
-  Future<bool> confirm(String title, String body) async =>
-      await showDialog<bool>(
-        context: context,
-        builder: (c) => AlertDialog(
-          title: Text(title),
-          content: Text(body),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(c),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(c, true),
-              child: const Text('Confirm'),
-            ),
-          ],
-        ),
-      ) ??
-      false;
-  Widget heading(String s) => Text(
-    s,
-    style: const TextStyle(
-      fontSize: 17,
-      letterSpacing: -.5,
-      fontWeight: FontWeight.w700,
-      color: ink,
-    ),
-  );
-  Widget block(List<Widget> children, {Color color = Colors.white}) =>
-      Container(
-        margin: const EdgeInsets.only(bottom: 9),
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: color == Colors.white ? panel : color,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: nightView ? jade : edge),
-          boxShadow: [
-            BoxShadow(
-              color: ink.withAlpha(12),
-              blurRadius: 14,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Material(
-          type: MaterialType.transparency,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: children,
-          ),
-        ),
-      );
-  Widget action(String label, VoidCallback fn, {bool light = false}) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 3),
-    child: FilledButton(
-      style: light
-          ? FilledButton.styleFrom(
-              backgroundColor: sidePaper,
-              foregroundColor: ink,
-              side: const BorderSide(color: edge),
-            )
-          : null,
-      onPressed: busy ? null : fn,
-      child: Text(label),
-    ),
-  );
   void signIn() => guard(() async {
     final number = phone.text.replaceAll(RegExp(r'[\s-]'), '');
     if (number.isEmpty || pin.text.isEmpty) {
@@ -439,7 +381,8 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
       if (billing) 'Billing': Icons.point_of_sale,
       if (allowed('orders', 'settle_bill view_reports'))
         'Orders': Icons.receipt_long_outlined,
-      if (allowed('kds', 'update_kds')) 'Kitchen': Icons.soup_kitchen_outlined,
+      if (allowed('kds', 'update_kds') && business.kitchen)
+        'Kitchen': Icons.soup_kitchen_outlined,
       if (mayOpen(user, 'Reports')) 'Reports': Icons.bar_chart_rounded,
       'Apps': Icons.grid_view_rounded,
     };
@@ -449,7 +392,7 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
         if (!pop && !busy) open(landing);
       },
       child: Scaffold(
-        backgroundColor: nightView ? night : paper,
+        backgroundColor: nightView ? darkBg : paper,
         body: Column(
           children: [
             if (signed) topLine(main),
@@ -470,8 +413,25 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
                             Material(
                               color: const Color(0xffffe4da),
                               child: ListTile(
+                                onTap: () => showDialog<void>(
+                                  context: context,
+                                  builder: (dialog) => AlertDialog(
+                                    title: const Text("Error details"),
+                                    content: SingleChildScrollView(
+                                      child: SelectableText(error),
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(dialog),
+                                        child: const Text("Close"),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                                 title: Text(
                                   error,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
                                     fontSize: 13,
                                     color: rust,
@@ -517,126 +477,5 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
             : navigation(tabs, rail: false),
       ),
     );
-  }
-
-  Future<void> add(RowData item) async {
-    if (mode == 'dine_in' && table == null) {
-      open('Tables');
-      return;
-    }
-    final variants = rows(item['variants']);
-    RowData? v;
-    if (variants.isNotEmpty) {
-      v = await pick(item['name'], {
-        for (final x in variants) x: '${x["name"]}   ${money(x["pricePaise"])}',
-      });
-      if (v == null) return;
-    }
-    final extras = await selectExtras(rows(item['addons']));
-    if (extras == null || !mounted) return;
-    final key = jsonEncode([
-      item['id'],
-      v?['id'] ?? v?['name'],
-      for (final x in extras) x['id'] ?? x['name'],
-    ]);
-    if (!MediaQuery.disableAnimationsOf(context))
-      unawaited(HapticFeedback.selectionClick());
-    setState(() {
-      final l = cart.putIfAbsent(
-        key,
-        () => {
-          'itemId': item['id'],
-          'name': item['name'],
-          'quantity': 0,
-          'unitPricePaise':
-              (v?['pricePaise'] ?? price(item)) +
-              extras.fold<int>(0, (sum, e) => sum + (e['pricePaise'] as int)),
-          if (extras.isNotEmpty)
-            'extras': extras.map((x) => x['name']).join(', '),
-          'rate': num.tryParse('${item["gstRate"]}') ?? 0,
-          'inclusive': item['gstMode'] == 'inclusive',
-          if (v != null) 'variantName': v['name'],
-        },
-      );
-      l['quantity']++;
-    });
-  }
-
-  Future<String?> payment() => pick('Payment received', {
-    'cash': 'Cash',
-    'upi': 'UPI · already received',
-    'card': 'Card · already received',
-  });
-  void save(String method) async {
-    final amount = total(cart.values);
-    if (table?['activeOrderId'] != null && state['online'] != true) {
-      toast('Reconnect to edit a shared order');
-      return;
-    }
-    if (!await confirm(
-      method.isEmpty
-          ? 'Send order to kitchen?'
-          : 'Record ${money(amount)} received?',
-      method.isEmpty
-          ? 'Offline tickets reach the kitchen after sync.'
-          : 'Confirm $method received. This also queues the kitchen ticket.',
-    ))
-      return;
-    await guard(() async {
-      if (table?['activeOrderId'] != null) {
-        final id = table!['activeOrderId'];
-        final lines = [
-          for (final l in cart.values)
-            {
-              for (final k in [
-                'itemId',
-                'quantity',
-                'unitPricePaise',
-                'notes',
-                'variantName',
-              ])
-                if (l[k] != null) k: l[k],
-              if (l['extras'] != null)
-                'notes': [
-                  l['extras'],
-                  l['notes'],
-                ].whereType<String>().join(' · '),
-            },
-        ];
-        await api(
-          'orders/$id/items/add',
-          method: 'POST',
-          body: {'items': lines},
-          key: 'add-${stamp()}',
-        );
-        category = '';
-        cart.clear();
-        table = null;
-        mode = 'takeout';
-        query = '';
-        open('Tables');
-        await api('orders/$id/kot', method: 'POST', key: 'kot-${stamp()}');
-        toast('Items added and sent to kitchen');
-        return;
-      }
-      final bill = {
-        'clientOrderId': 'android-${stamp()}-${user["id"]}',
-        'method': method,
-        'orderType': mode,
-        'total': amount,
-        'lines': cart.values.toList(),
-        if (table != null) 'tableId': table!['id'],
-        'time': DateTime.now().millisecondsSinceEpoch,
-      };
-      apply(await call('save', {'bill': bill}));
-      category = '';
-      cart.clear();
-      table = null;
-      mode = 'takeout';
-      query = '';
-      open('Billing');
-      toast('Saved locally · ${money(amount)}');
-      if (state['online'] == true) unawaited(sync(uploadOnly: true));
-    });
   }
 }

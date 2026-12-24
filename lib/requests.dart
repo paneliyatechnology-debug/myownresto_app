@@ -1,47 +1,69 @@
 part of 'main.dart';
 
-// Share only requests that are still running. A write separates old reads
-// from any subsequent refresh, even when the write fails.
-class RequestPool {
-  final _active = <String, Future<dynamic>>{};
-  void clear() => _active.clear();
-  Future<dynamic> read(String key, Future<dynamic> Function() send) {
-    final pending = _active[key];
-    if (pending != null) return pending;
-    late final Future<dynamic> next;
-    next = Future.sync(send).whenComplete(() {
-      if (identical(next, _active[key])) _active.remove(key);
-    });
-    return _active[key] = next;
-  }
-}
-
 extension StationRequests on StationState {
-  Future<dynamic> api(
-    String path, {
-    String method = 'GET',
-    RowData? body,
-    String? key,
-  }) async {
-    final before = scope;
-    Future<dynamic> send() => call('api', {
-      'path': path,
-      'method': method,
-      if (body != null) 'body': body,
-      if (key != null) 'key': key,
-    });
-    if (method != 'GET' || body != null || key != null) {
-      pool.clear();
-      try {
-        return await send();
-      } finally {
-        pool.clear();
+  Future<void> load(String name, {bool poll = false}) async {
+    if (!mayOpen(user, name) ||
+        page != name ||
+        (locked && !ownerBilling(user, name)))
+      return;
+    final ticket = ++generation;
+    final session = _client;
+    bool stale() =>
+        !mounted ||
+        ticket != generation ||
+        session != _client ||
+        page != name ||
+        !mayOpen(user, name) ||
+        (locked && !ownerBilling(user, name));
+    loading = true;
+    try {
+      final result = name == 'Sync'
+          ? rows(await call('history'))
+          : await RecordsRepository(api: session.api, call: session.call).fetch(
+              name,
+              user: user,
+              state: state,
+              fullHistory: fullHistory,
+              stale: stale,
+            );
+      if (stale()) return;
+      if (poll &&
+          error.isEmpty &&
+          const DeepCollectionEquality().equals(records, result)) {
+        quietPolls = (quietPolls + 1).clamp(0, 2);
+        return;
       }
+      quietPolls = 0;
+      change(() {
+        if (name == 'Tables') state['tables'] = result;
+        records = result;
+        error = '';
+      });
+    } catch (e) {
+      if (!stale()) {
+        if (poll) quietPolls = (quietPolls + 1).clamp(0, 2);
+        failed(e);
+      }
+    } finally {
+      if (ticket == generation) loading = false;
     }
-    final response = await pool.read('$before/$path', send);
-    if (!mounted || before != scope) throw StateError('Workspace changed');
-    return response;
   }
+
+  Future<void> mutate(
+    String path,
+    RowData payload, {
+    String method = 'POST',
+    String? key,
+  }) => guard(() async {
+    if (!mayOpen(user, page) || (locked && !ownerBilling(user, page))) return;
+    await api(path, method: method, body: payload, key: key);
+    if (path.startsWith('menu/')) {
+      await refreshCatalog();
+    } else {
+      await load(page);
+    }
+    toast('Saved');
+  });
 
   // Refresh the cached catalogue and the editor from one response.
   Future<void> refreshCatalog() async {
@@ -49,20 +71,52 @@ extension StationRequests on StationState {
       await load(page);
       return;
     }
-    final ticket = ++generation, before = scope;
+    final ticket = ++generation, session = _client;
     dynamic menu;
     try {
       menu = await call('catalog');
     } finally {
       if (ticket == generation) loading = false;
     }
-    if (!mounted || scope != before) return;
+    if (!mounted || _client != session) return;
     change(() {
       state['menu'] = menu;
       if (ticket == generation) {
-        records = menu;
+        records = rows(menu);
         loading = false;
       }
     });
+  }
+
+  /// Loads the current outlet's business type (`dine_in`, `shop`, `cafe`, etc.)
+  /// once per session when `saas/access` does not include `outletType`.
+  Future<void> loadOutletType() async {
+    if (outletTypeLoaded || !signed || state['online'] == false) return;
+    outletTypeLoaded = true;
+    final session = _client;
+    final outletId = user['outletId'];
+    try {
+      final list = rows(await session.api('outlets'));
+      if (!mounted || session != _client) return;
+      final current = list.firstWhereOrNull((o) => o['id'] == outletId);
+      final type = current?['outletType']?.toString();
+      final overrides = current?['settingsOverrides'] is RowData
+          ? current!['settingsOverrides'] as RowData
+          : null;
+      if (type == null || type.isEmpty) return;
+      change(() {
+        outletTypeOverride = type;
+        outletSettingsOverride = overrides;
+        if (cart.isEmpty && !business.modes.contains(mode)) {
+          mode = business.firstMode;
+          table = null;
+        } else if (cart.isEmpty && type == 'cloud_kitchen') {
+          mode = business.firstMode;
+          table = null;
+        }
+      });
+    } catch (_) {
+      // Keep default restaurant profile when outlets endpoint is unavailable.
+    }
   }
 }
