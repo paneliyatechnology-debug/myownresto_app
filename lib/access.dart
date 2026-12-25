@@ -25,7 +25,7 @@ extension Access on StationState {
         apply({...state, ...latest as RowData});
         if ((locked && !ownerBilling(user, page)) || !mayOpen(user, page)) {
           Navigator.of(context).popUntil((route) => route.isFirst);
-          open(locked ? 'Settings' : landing);
+          open(locked ? 'Settings' : landing, reset: true);
         }
       }
     } catch (e) {

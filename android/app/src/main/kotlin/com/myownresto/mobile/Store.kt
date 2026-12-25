@@ -1,6 +1,7 @@
 package com.myownresto.mobile
 
 import android.app.job.*
+import android.net.ConnectivityManager
 import android.content.*
 import android.database.sqlite.*
 import org.json.*
@@ -20,7 +21,7 @@ fun money(p:Long) = "₹%,.2f".format(java.util.Locale.US,p/100.0)
 fun J.price() = optLong("discountedPricePaise",optLong("basePricePaise"))
 fun J.gross() = getLong("unitPricePaise")*getInt("quantity")
 fun J.tax() = (gross()*optDouble("rate",0.0)/(if(optBoolean("inclusive"))100+optDouble("rate",0.0) else 100.0)).roundToLong()
-fun List<J>.total() = (sumOf {it.gross()+if(it.optBoolean("inclusive")) 0L else it.tax()}+50)/100*100
+fun List<J>.total(charge:Long = 0) = (charge + sumOf {it.gross()+if(it.optBoolean("inclusive")) 0L else it.tax()}+50)/100*100
 val work = Executors.newSingleThreadExecutor()
 class ApiError(val code:Int,msg:String):IOException(msg)
 
@@ -47,7 +48,7 @@ class Store private constructor(val ctx:Context):SQLiteOpenHelper(ctx,"native.db
     fun cache(key:String)=JSONArray(prefs.getString(scope+key,"[]"))
     fun cache(key:String,data:JSONArray){prefs.edit().putString(scope+key,data.toString()).apply()}
     private fun tokens(r:J) {
-        check(prefs.edit().putString("token",r.getString("accessToken")).putString("refresh",r.getString("refreshToken")).commit())
+        check(prefs.edit().remove("rotationId").putString("token",r.getString("accessToken")).putString("refresh",r.getString("refreshToken")).commit())
     }
     fun login(phone:String,pin:String) {
         snapshots.evictAll()
@@ -78,12 +79,30 @@ class Store private constructor(val ctx:Context):SQLiteOpenHelper(ctx,"native.db
         prefs.edit().remove("push").remove("registered").commit()
         ctx.getSystemService(android.app.NotificationManager::class.java).cancelAll()
         runCatching{request("auth/logout",obj("refreshToken" to prefs.getString("refresh","")))}
-        prefs.edit().remove("access").remove("refresh").remove("token").commit()
+        prefs.edit().remove("access").remove("refresh").remove("rotationId").remove("token").commit()
     }
     // Keep only revalidatable reads in memory. Every reuse requires a server 304.
     private val snapshots=android.util.LruCache<String,Pair<String,String>>(16)
-    fun request(path:String,body:J?=null,method:String=if(body==null)"GET" else "POST",key:String="",retry:Boolean=true,file:Triple<String,String,ByteArray>?=null):Any{
-        val c=URL(ctx.getString(R.string.pos_origin)+"/api/v1/"+path).openConnection() as HttpURLConnection
+    // The request ID survives process death until both replacement tokens are durable.
+    // All store requests run on the same serial worker, including the upload job.
+    private fun rotateSession() {
+        val refresh = prefs.getString("refresh", null) ?: throw ApiError(401, "Sign in again")
+        val attempt = prefs.getString("rotationId", null) ?: uuid().also {
+            check(prefs.edit().putString("rotationId", it).commit())
+        }
+        val response = request("auth/refresh", obj("refreshToken" to refresh),
+            key = attempt, retry = false) as J
+        tokens(response)
+    }
+
+    fun request(path:String,body:J?=null,method:String=if(body==null)"GET" else "POST",key:String="",retry:Boolean=true,file:Triple<String,String,ByteArray>?=null,minimal:Boolean=false):Any{
+        val network = ctx.getSystemService(ConnectivityManager::class.java)
+        val initialNetwork = network.activeNetwork ?: throw IOException("Offline")
+        val url = URL(ctx.getString(R.string.pos_origin) + "/api/v1/" + path)
+        // Keep the selected route for this attempt. A failed proxy must not silently
+        // send the same session to another server via a direct connection.
+        val route = ProxySelector.getDefault()?.select(url.toURI())?.firstOrNull() ?: Proxy.NO_PROXY
+        val c = url.openConnection(route) as HttpURLConnection
         val conditional=method=="GET" && body==null && file==null &&
             path.substringBefore('?') in setOf("menu/items","tables/live","orders","waitlist/board","kds/kots","online-orders","saas/access","inventory/ingredients","suppliers")
         val cacheKey=if(conditional) "$scope/$path" else ""
@@ -97,6 +116,7 @@ class Store private constructor(val ctx:Context):SQLiteOpenHelper(ctx,"native.db
             if(saved!=null)c.setRequestProperty("If-None-Match",saved.first)
             c.requestMethod=method
             c.setRequestProperty("Accept","application/json")
+            if(minimal)c.setRequestProperty("Prefer","return=minimal")
             if(auth)c.setRequestProperty("Authorization","Bearer "+prefs.getString("token",""))
             if(key.isNotEmpty())c.setRequestProperty("Idempotency-Key",key)
             if(file!=null){
@@ -114,10 +134,14 @@ class Store private constructor(val ctx:Context):SQLiteOpenHelper(ctx,"native.db
                 c.outputStream.use{it.write(body.toString().toByteArray())}
             }
             val code=c.responseCode
+            if (code == 401 && (network.activeNetwork != initialNetwork ||
+                (ProxySelector.getDefault()?.select(url.toURI())?.firstOrNull() ?: Proxy.NO_PROXY) != route)) {
+                throw IOException("Connection changed. Retry on the current network.")
+            }
             if(code==401 && auth && retry){
                 c.disconnect()
-                tokens(request("auth/refresh",obj("refreshToken" to prefs.getString("refresh",""))) as J)
-                return request(path,body,method,key,false,file)
+                rotateSession()
+                return request(path,body,method,key,false,file,minimal)
             }
             if(code==304 && saved!=null)return JSONTokener(saved.second).nextValue()
             if(code !in 200..299){
@@ -135,11 +159,33 @@ class Store private constructor(val ctx:Context):SQLiteOpenHelper(ctx,"native.db
             return if(text.isBlank()) J() else JSONTokener(text).nextValue()
         }finally{c.disconnect()}
     }
+    // Persist only confirmed changes. Preserve variants, promotions and outlet prices.
+    fun cacheMenuResponse(path: String, body: J?, result: Any) {
+        if (path == "menu/items" && result is JSONArray) {
+            cache("menu", result)
+            return
+        }
+        val (ids, enabled) = when {
+            path.endsWith("/availability") && result is J && result.has("isAvailable") ->
+                setOf(result.str("id")) to result.getBoolean("isAvailable")
+            path == "menu/items/bulk" && body != null && body.str("action") in setOf("enable", "disable") -> {
+                val items = body.arr("itemIds")
+                (0 until items.length()).map { items.getString(it) }.toSet() to (body.str("action") == "enable")
+            }
+            else -> return
+        }
+        val menu = cache("menu")
+        for (dish in menu.rows()) {
+            if (dish.str("id") in ids) dish.put("isAvailable", enabled)
+        }
+        cache("menu", menu)
+    }
+
     fun refreshMenu()=(request("menu/items") as JSONArray).also { cache("menu",it) }
     fun loadMenu(){
         if(has("pos")&&can("create_order")){
             refreshMenu()
-            if(has("tables"))cache("tables",(request("tables/live") as J).arr("tables"))
+            if(has("tables"))cache("tables",(request("tables/live?view=pos") as J).arr("tables"))
         }
     }
     // Keep the queue predicate identical for reads and counts.
@@ -188,18 +234,20 @@ class Store private constructor(val ctx:Context):SQLiteOpenHelper(ctx,"native.db
                     val items=JSONArray()
                     b.arr("lines").rows().forEach{l->items.put(obj(*listOf("itemId","quantity","unitPricePaise","notes","variantName").map{it to if(it=="notes"&&l.str("extras").isNotEmpty()) listOf(l.str("extras"),l.str("notes")).filter{it.isNotEmpty()}.joinToString(" · ") else l.opt(it)}.toTypedArray()))}
                     val payload=obj("items" to items,"orderType" to b.str("orderType"),"clientOrderId" to id,"tableId" to b.opt("tableId"))
-                    val order=(request("orders/sync",payload,key="order-$id") as J).getJSONObject("order")
+                    val charge=b.optLong("deliveryChargePaise")
+                    if(charge>0)payload.put("deliveryChargePaise",charge)
+                    val order=(request("orders/sync?view=sync",payload,key="order-$id") as J).getJSONObject("order")
                     remote=order.getString("id")
                     check(order.getLong("totalPaise")==b.getLong("total")){"Total changed. Review in Orders before collecting."}
                     stage(1)
                 }
                 if(b.getInt("stage")<2){
-                    request("orders/$remote/kot?view=sync",method="POST",key="kot-$id")
+                    request("orders/$remote/kot?view=sync",method="POST",key="kot-$id",minimal=true)
                     stage(if(paid)2 else 3)
                 }
                 if(paid){
                     val payment=obj("orderId" to remote,"method" to b.str("method"),"amountPaise" to b.getLong("total"),"idempotencyKey" to "pay-$id")
-                    request("payments/capture?view=sync",payment,key="pay-$id")
+                    request("payments/capture?view=sync",payment,key="pay-$id",minimal=true)
                     stage(3)
                 }
             } catch(e:Exception){

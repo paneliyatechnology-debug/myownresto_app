@@ -244,6 +244,7 @@ extension Analysis on StationState {
                     ),
                   ),
                 ),
+                if (page != 'Orders' || can('view_reports'))
                 for (final pdf in [true, false])
                   IconButton(
                     tooltip: pdf ? 'Download PDF' : 'Download Excel',

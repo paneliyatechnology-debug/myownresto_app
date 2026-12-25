@@ -331,7 +331,6 @@ extension Dishes on StationState {
               (v) => mutate('$path/outlet-override', {
                 'outletId': user['outletId'],
                 'pricePaise': paise(v['value']),
-                'isAvailable': r['isAvailable'],
               }, method: 'PUT'),
             );
           if (op == 'promo')
@@ -639,4 +638,153 @@ class _DishEditorState extends State<DishEditor> {
       ),
     ),
   );
+}
+
+extension RecipeReview on StationState {
+  Future<void> reviewDishRecipe(RowData dish) async {
+    final session = _client;
+    final data = await api(
+      'recipes/ai-suggest',
+      method: 'POST',
+      body: {'itemId': dish['id']},
+    );
+    if (!mounted || session != _client || !mayOpen(user, 'Recipes')) return;
+    final stock = rows(data['stock']);
+    if (stock.isEmpty)
+      return toast('Add stock in Ingredients, then open Recipes');
+    final amounts = <String, String>{
+      for (final line in rows(data['suggestedIngredients']))
+        line['ingredientId']: line['quantity']?.toString() ?? '',
+    };
+    String? problem;
+    bool saving = false;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => StatefulBuilder(
+        builder: (c, draw) {
+          final selected = stock.where((i) => amounts.containsKey(i['id']));
+          return PopScope(
+            canPop: !saving,
+            child: AlertDialog(
+              title: Text('Recipe · ${dish["name"]}'),
+              content: SizedBox(
+                width: 420,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        data['source'] == null
+                            ? 'Choose ingredients for one serving.'
+                            : 'Based on ${data["source"]}. Check quantities for one serving.',
+                      ),
+                      for (final i in selected)
+                        Row(
+                          key: ValueKey(i['id']),
+                          children: [
+                            Expanded(
+                              child: TextFormField(
+                                initialValue: amounts[i['id']],
+                                enabled: !saving,
+                                decoration: InputDecoration(
+                                  labelText: i['name'],
+                                  suffixText: i['unit'],
+                                ),
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
+                                onChanged: (v) => amounts[i['id']] = v,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Remove',
+                              onPressed: saving
+                                  ? null
+                                  : () => draw(() => amounts.remove(i['id'])),
+                              icon: const Icon(Icons.remove_circle_outline),
+                            ),
+                          ],
+                        ),
+                      if (amounts.length < stock.length)
+                        TextButton(
+                          onPressed: saving
+                              ? null
+                              : () async {
+                                  final id = await pick<String>(
+                                    'Add ingredient',
+                                    {
+                                      for (final i in stock)
+                                        if (!amounts.containsKey(i['id']))
+                                          i['id']:
+                                              '${i["name"]} · ${i["unit"]}',
+                                    },
+                                  );
+                                  if (id != null && c.mounted)
+                                    draw(() => amounts[id] = '');
+                                },
+                          child: const Text('Add ingredient'),
+                        ),
+                      if (problem != null)
+                        Text(
+                          problem!,
+                          style: TextStyle(
+                            color: Theme.of(c).colorScheme.error,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.pop(c),
+                  child: const Text('Later'),
+                ),
+                FilledButton(
+                  onPressed: saving || amounts.isEmpty
+                      ? null
+                      : () async {
+                          final items = <RowData>[];
+                          for (final entry in amounts.entries) {
+                            final q = double.tryParse(entry.value);
+                            if (q == null || !q.isFinite || q <= 0) {
+                              draw(() => problem = 'Enter positive quantities');
+                              return;
+                            }
+                            items.add({
+                              'ingredientId': entry.key,
+                              'quantity': q,
+                            });
+                          }
+                          if (session != _client || !mayOpen(user, 'Recipes'))
+                            return;
+                          draw(() => saving = true);
+                          try {
+                            await api(
+                              'recipes',
+                              method: 'POST',
+                              body: {'itemId': dish['id'], 'items': items},
+                            );
+                            if (c.mounted) Navigator.pop(c);
+                            if (mounted) toast('Recipe saved');
+                          } catch (e) {
+                            if (c.mounted)
+                              draw(() {
+                                saving = false;
+                                problem = e.toString();
+                              });
+                          }
+                        },
+                  child: const Text('Save recipe'),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
 }

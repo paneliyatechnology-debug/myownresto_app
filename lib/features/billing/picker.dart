@@ -78,170 +78,169 @@ class DishCard extends StatelessWidget {
   });
   final String name, amount;
   final int count;
-  final Widget image;
+  final Widget? image;
   final VoidCallback increment, decrement, pin;
   final bool pinned, veg;
   @override
   Widget build(BuildContext context) {
-    final active = count > 0;
-    return AnimatedContainer(
-      duration: motion(context, 120),
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: night,
-        borderRadius: BorderRadius.circular(18),
-        boxShadow: const [lift],
-      ),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          image,
-          const DecoratedBox(
+    final selected = count > 0;
+    final scheme = Theme.of(context).colorScheme;
+    final accent = scheme.primary;
+    final dietColor = veg ? jade : rust;
+    final controls = Row(
+      children: [
+        Container(
+          margin: const EdgeInsets.only(left: 11),
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(4),
+            border: Border.all(color: dietColor, width: 1.4),
+          ),
+          child: Icon(
+            Icons.circle,
+            color: dietColor,
+            size: 8,
+            semanticLabel: veg ? 'Vegetarian' : 'Check dietary type',
+          ),
+        ),
+        const Spacer(),
+        IconButton(
+          tooltip: pinned ? 'Remove favourite' : 'Favourite',
+          onPressed: pin,
+          icon: Container(
+            padding: const EdgeInsets.all(6),
             decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Color(0x55000000),
-                  Color(0x11000000),
-                  Color(0xdf060d09),
-                  Color(0xff060d09),
-                ],
-                stops: [0, .25, .71, 1],
-              ),
+              shape: BoxShape.circle,
+              color: image == null
+                  ? Colors.transparent
+                  : Colors.black.withAlpha(140),
+            ),
+            child: Icon(
+              pinned ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+              size: 18,
+              color: pinned
+                  ? const Color(0xffe85c45)
+                  : image != null
+                  ? Colors.white
+                  : scheme.onSurfaceVariant,
             ),
           ),
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: increment,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(10, 6, 8, 54),
-                child: Align(
-                  alignment: Alignment.bottomLeft,
-                  child: Text(
-                    name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 14,
-                      height: 1.2,
-                    ),
-                  ),
+        ),
+      ],
+    );
+    Widget step(bool plus) => IconButton(
+      tooltip: plus ? 'Add one' : 'Remove one',
+      style: IconButton.styleFrom(
+        minimumSize: const Size.square(36),
+        padding: EdgeInsets.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      onPressed: plus ? increment : decrement,
+      icon: Icon(
+        plus ? Icons.add_rounded : Icons.remove_rounded,
+        size: 20,
+        color: selected ? scheme.onPrimary : accent,
+      ),
+    );
+    return Material(
+      color: scheme.surface,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(17),
+        side: BorderSide(
+          color: selected ? accent : scheme.outlineVariant,
+          width: selected ? 1.6 : 0.8,
+        ),
+      ),
+      child: InkWell(
+        onTap: increment,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (image != null)
+              Expanded(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    image!,
+                    Align(alignment: Alignment.topCenter, child: controls),
+                  ],
+                ),
+              )
+            else
+              controls,
+            Padding(
+              padding: EdgeInsets.fromLTRB(11, image != null ? 8 : 0, 10, 0),
+              child: Text(
+                name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: scheme.onSurface,
+                  fontSize: 14,
+                  height: 1.16,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -.3,
                 ),
               ),
             ),
-          ),
-          Positioned(
-            top: 10,
-            left: 10,
-            child: IgnorePointer(
-              child: AnimatedSwitcher(
-                duration: motion(context),
-                child: Icon(
-                  active
-                      ? Icons.check_circle_rounded
-                      : Icons.radio_button_checked,
-                  key: ValueKey(active),
-                  semanticLabel: active
-                      ? 'Selected'
-                      : veg
-                      ? 'Vegetarian'
-                      : 'Check dietary type',
-                  color: active
-                      ? mint
-                      : veg
-                      ? const Color(0xffa8ee90)
-                      : apricot,
-                  size: active ? 24 : 17,
-                  shadows: const [Shadow(blurRadius: 6)],
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            top: 0,
-            right: 0,
-            child: IconButton(
-              tooltip: pinned ? 'Remove favourite' : 'Favourite',
-              onPressed: pin,
-              icon: Icon(
-                pinned ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                color: pinned ? apricot : Colors.white,
-                shadows: const [Shadow(blurRadius: 8)],
-              ),
-            ),
-          ),
-          Positioned(
-            left: 10,
-            right: 5,
-            bottom: 3,
-            child: Row(
-              children: [
-                Expanded(
-                  child: IgnorePointer(
+            if (image == null) const Spacer(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(11, 4, 7, 7),
+              child: Row(
+                children: [
+                  Expanded(
                     child: FittedBox(
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
                       child: Text(
                         amount,
-                        style: const TextStyle(
-                          color: Colors.white,
+                        style: TextStyle(
+                          color: accent,
                           fontWeight: FontWeight.w800,
                           fontSize: 16,
                         ),
                       ),
                     ),
                   ),
-                ),
-                if (active)
-                  IconButton(
-                    tooltip: 'Remove one',
-                    onPressed: decrement,
-                    icon: const Icon(Icons.remove_rounded, color: Colors.white),
-                  ),
-                if (active)
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      '$count',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w800,
+                  const SizedBox(width: 3),
+                  Flexible(
+                    flex: selected ? 2 : 1,
+                    fit: FlexFit.tight,
+                    child: FittedBox(
+                      alignment: Alignment.centerRight,
+                      fit: BoxFit.scaleDown,
+                      child: AnimatedContainer(
+                        duration: motion(context, 155),
+                        decoration: BoxDecoration(
+                          color: selected ? accent : scheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (selected) ...[
+                              step(false),
+                              Text(
+                                '$count',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  color: scheme.onPrimary,
+                                ),
+                              ),
+                            ],
+                            step(true),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                IconButton(
-                  tooltip: 'Add one',
-                  onPressed: increment,
-                  icon: Container(
-                    width: 36,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: active ? ink : mint,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(
-                      Icons.add_rounded,
-                      color: active ? Colors.white : night,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (active)
-            IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: gold, width: 2),
-                ),
+                ],
               ),
             ),
-        ],
+          ],
+        ),
       ),
     );
   }

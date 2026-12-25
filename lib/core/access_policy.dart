@@ -80,7 +80,7 @@ const routes = <String, (String, String, String)>{
   ...moreRoutes,
   'Dashboard': (
     'home',
-    'view_reports create_order settle_bill',
+    'view_reports',
     'orders?view=dashboard',
   ),
   'Orders': (

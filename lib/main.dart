@@ -3,7 +3,6 @@ import 'dart:convert';
 
 import 'package:collection/collection.dart';
 import 'package:excel/excel.dart' as xl;
-import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -38,8 +37,13 @@ part 'features/billing/billing_actions.dart';
 part 'features/billing/picker.dart';
 part 'features/order/review.dart';
 part 'features/kitchen/tickets.dart';
+part 'features/kitchen/ready_ticket.dart';
 part 'catalog.dart';
+part 'features/billing/menu_controls.dart';
+part 'features/billing/service.dart';
 part 'shell.dart';
+part 'ui/more.dart';
+part 'ui/navigation_history.dart';
 part 'requests.dart';
 part 'checkout.dart';
 part 'gateway.dart';
@@ -113,8 +117,10 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
       error = '',
       category = '';
   RowData? table;
+  int? extraPaise;
+  bool loadingTables = false;
   final photos = DishImages();
-  bool compactMenu = false, showPin = false, showCartBar = true;
+  bool compactMenu = false, showPin = false;
   String appGroup = '', reportTab = 'Overview', reportPeriod = 'All time';
   String? outletTypeOverride;
   RowData? outletSettingsOverride;
@@ -127,7 +133,8 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
   final cart = <String, RowData>{};
   List<RowData>? records;
   List<RowData> get currentRows => records ?? const [];
-  Timer? timer, accessTimer;
+  Timer? timer, accessTimer, reconnectTimer;
+  bool reconnectPending = false;
   DateTimeRange? range;
   String selectedStatus = 'All', selectedType = 'All';
   bool get dim => nightMode.value;
@@ -184,21 +191,26 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
       timer?.cancel();
       generation++;
       loading = false;
+      _history.clear();
+      page = landing;
       photos.clear();
       category = appGroup = filter = query = '';
       range = null;
       fullHistory = false;
       selectedStatus = selectedType = 'All';
+      reconnectTimer?.cancel();
+      reconnectPending = false;
       nextCheck = null;
       records = null;
-      mode = business.firstMode;
-      if (business.type == 'dine_in' &&
-          outletTypeOverride == null &&
-          user['outletType'] == null) {
-        mode = 'takeout';
-      }
       outletTypeOverride = null;
       outletSettingsOverride = null;
+      setService(defaultMode);
+      if (business.type == 'dine_in' &&
+          outletTypeOverride == null &&
+          user['outletType'] == null &&
+          orderModes.contains('takeout')) {
+        mode = 'takeout';
+      }
       outletTypeLoaded = false;
       cart.clear();
       table = null;
@@ -248,7 +260,7 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
       if (!mounted || session != _client) return;
       nextCheck = DateTime.now().add(const Duration(seconds: 30));
       apply(uploadOnly ? {...state, ...s as RowData} : s);
-      if (!mayOpen(user, page)) open(landing);
+      if (!mayOpen(user, page)) open(landing, reset: true);
       if (manual) toast(pending == 0 ? 'Up to date' : 'Check pending bills');
       if (page == 'Sync') await load(page);
     } catch (e) {
@@ -256,7 +268,13 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
           (manual || e is PlatformException && e.code == '401'))
         failed(e);
     } finally {
-      if (mounted) setState(() => syncing = false);
+      if (mounted) {
+        setState(() => syncing = false);
+        if (reconnectPending && session == _client && signed) {
+          reconnectPending = false;
+          if (pending > 0 || state['online'] != true) unawaited(sync());
+        }
+      }
     }
   }
 
@@ -267,18 +285,34 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
     accessTimer = Timer.periodic(const Duration(minutes: 1), (_) => recheck());
     channel.setMethodCallHandler((event) async {
       if (!mounted) return;
+      if (event.method == 'ticketTap') {
+        if (started) await _consumeTicket();
+        return;
+      }
       if (event.method == 'pushError') {
         toast('Alerts unavailable. Retry from Settings.');
         return;
       }
+      if (event.method == 'offline') reconnectTimer?.cancel();
       if (event.method == 'online' && signed) {
-        if (state['online'] == true &&
-            pending == 0 &&
-            nextCheck?.isAfter(DateTime.now()) == true)
-          return;
-        await sync();
-        if (signed) await call('alerts', {'auto': true});
-        if (state['online'] == true) return;
+        final session = _client;
+        reconnectTimer?.cancel();
+        reconnectTimer = Timer(const Duration(milliseconds: 750), () async {
+          if (!mounted || !signed || session != _client) return;
+          if (syncing) {
+            reconnectPending = true;
+            return;
+          }
+          if (state['online'] == true &&
+              pending == 0 &&
+              nextCheck?.isAfter(DateTime.now()) == true)
+            return;
+          await sync();
+          if (mounted && signed && session == _client) {
+            await call('alerts', {'auto': true});
+          }
+        });
+        return;
       }
       if (signed) {
         final session = _client;
@@ -289,8 +323,9 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
     guard(() async {
       apply(await call('state'));
       started = true;
+      unawaited(_consumeTicket());
       if (signed) {
-        open(landing);
+        open(landing, reset: true);
         await call('alerts', {'auto': true});
         if (state['online'] != false) unawaited(sync());
       }
@@ -313,6 +348,7 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
     channel.setMethodCallHandler(null);
     _client.close();
     WidgetsBinding.instance.removeObserver(this);
+    reconnectTimer?.cancel();
     accessTimer?.cancel();
     super.dispose();
   }
@@ -327,25 +363,56 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
     showPin = false;
     pin.clear();
     nextCheck = DateTime.now().add(const Duration(seconds: 30));
-    open(landing);
+    open(landing, reset: true);
     await call('alerts', {'auto': true});
   });
-  void open(String title) {
+  final _history = <_Visit>[];
+
+  void goBack() {
+    if (busy) return;
+    while (_history.isNotEmpty) {
+      final visit = _history.removeLast();
+      if (visit.page != page && canReturnTo(visit.page)) {
+        _navigate(visit.page, restore: visit);
+        return;
+      }
+    }
+    if (page != landing && !locked) open(landing, reset: true);
+  }
+
+  bool canReturnTo(String title) =>
+      mayOpen(user, title) &&
+      business.allowsRoute(title) &&
+      (!locked || title == 'Settings' || ownerBilling(user, title)) &&
+      (title != 'Review bill' || cart.isNotEmpty);
+
+  void open(String title, {bool reset = false}) =>
+      _navigate(title, reset: reset);
+
+  void _navigate(String title, {bool reset = false, _Visit? restore}) {
     if (!mayOpen(user, title)) return;
+    if (reset) _history.clear();
     if (title == page && (loading || records != null) && error.isEmpty) return;
+    if (title != page) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      if (!reset && restore == null && canReturnTo(page)) {
+        if (_history.length >= 64) _history.removeAt(0);
+        _history.add(_Visit(this));
+      }
+    }
     quietPolls = 0;
-    fullHistory = false;
+    fullHistory = restore?.fullHistory ?? false;
     generation++;
     loading = false;
-    range = null;
-    selectedStatus = 'All';
-    selectedType = 'All';
+    range = restore?.range;
+    selectedStatus = restore?.status ?? 'All';
+    selectedType = restore?.type ?? 'All';
     timer?.cancel();
     setState(() {
-      if (title == 'Apps') appGroup = '';
+      if (title == 'Apps') appGroup = restore?.group ?? '';
       page = title;
       records = null;
-      filter = '';
+      filter = restore?.filter ?? '';
       error = '';
     });
     if (localPages.contains(title)) return;
@@ -374,7 +441,8 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final main = page == landing;
+    final main =
+        _history.isEmpty && (page == landing || locked && page == "Settings");
     final size = MediaQuery.sizeOf(context);
     final rail = signed && !locked && size.width >= 600 && size.height >= 340;
     final tabs = <String, IconData>{
@@ -389,7 +457,7 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
     return PopScope(
       canPop: !signed || main,
       onPopInvokedWithResult: (pop, _) {
-        if (!pop && !busy) open(landing);
+        if (!pop) goBack();
       },
       child: Scaffold(
         backgroundColor: nightView ? darkBg : paper,

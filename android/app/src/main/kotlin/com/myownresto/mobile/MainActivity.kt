@@ -17,12 +17,30 @@ class MainActivity:FlutterActivity(){
         override fun onAvailable(network:Network){runOnUiThread{if(!isDestroyed)bridge.invokeMethod("online",null)}}
         override fun onLost(network:Network){runOnUiThread{if(!isDestroyed)bridge.invokeMethod("offline",null)}}
     }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.hasExtra("readyTicket") && ::bridge.isInitialized) {
+            bridge.invokeMethod("ticketTap", null)
+        }
+    }
+
     override fun configureFlutterEngine(engine:FlutterEngine){
         super.configureFlutterEngine(engine)
         bridge=MethodChannel(engine.dartExecutor.binaryMessenger,"myownresto/pos")
         bridge.setMethodCallHandler{call,reply->
             val action=call.method
             val data=J(call.arguments as String)
+            if (action == "consumeTicket") {
+                val ticket = intent.getStringExtra("readyTicket")
+                val owner = intent.getStringExtra("ticketScope")
+                intent.removeExtra("readyTicket")
+                intent.removeExtra("ticketScope")
+                val allowed = owner == data.str("scope") && owner == db.scope &&
+                    !db.locked() && owner == db.prefs.getString("push", "")
+                reply.success(if (allowed && ticket != null) obj("id" to ticket).toString() else "{}")
+                return@setMethodCallHandler
+            }
             if(action=="menuFile"){
                 if(pendingMenu!=null||db.scope!=data.str("scope")||db.locked()||!db.has("menu")||!db.can("edit_menu")){
                     reply.error("menu","Menu import unavailable",null)
@@ -184,7 +202,9 @@ class MainActivity:FlutterActivity(){
             "save"->{
                 val b=d.getJSONObject("bill")
                 val lines=b.arr("lines").rows()
-                check(lines.isNotEmpty() && lines.all{it.getInt("quantity")>0} && lines.total()==b.getLong("total")){"Please review totals"}
+                val charge = b.optLong("deliveryChargePaise")
+                check(charge in 0L..999999999L && (charge==0L || b.str("orderType") in setOf("takeout","delivery"))){"Invalid extra charge"}
+                check(lines.isNotEmpty() && lines.all{it.getInt("quantity")>0} && lines.total(charge)==b.getLong("total")){"Please review totals"}
                 db.save(b)
                 // Saving a bill does not change the cached menu or tables.
                 obj("pending" to db.pendingCount(), "online" to (net.activeNetwork != null),
@@ -194,7 +214,10 @@ class MainActivity:FlutterActivity(){
                 val path=d.getString("path")
                 require(!path.contains("..") && !path.startsWith("auth/"))
                 val result=db.request(path,d.optJSONObject("body"),d.getString("method"),d.str("key"))
-                if(path=="tables/live" && result is J && db.has("tables"))db.cache("tables",result.arr("tables"))
+                if (path.startsWith("menu/items") && db.has("pos") && db.can("create_order")) {
+                    db.cacheMenuResponse(path, d.optJSONObject("body"), result)
+                }
+                if(path.substringBefore('?')=="tables/live" && result is J && db.has("tables"))db.cache("tables",result.arr("tables"))
                 result
             }
             else->error("Unknown operation")

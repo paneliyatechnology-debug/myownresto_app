@@ -45,233 +45,184 @@ extension WorkShell on StationState {
         : 'Synced';
     final billingPage = page == 'Billing' && !locked;
     final reviewPage = page == 'Review bill' && !locked;
-    final kitchen = page == 'Kitchen' && !locked;
+
     final size = MediaQuery.sizeOf(context);
     final tiny =
         size.height < 540 || MediaQuery.viewInsetsOf(context).bottom > 0;
     final narrow =
         size.width < 365 || MediaQuery.textScalerOf(context).scale(14) > 17;
-    final title = reviewPage ? 'Current order' : business.label(page, page);
-    final quantity = cart.values.fold<int>(
-      0,
-      (n, l) => n + (l["quantity"] as int),
-    );
-    final subtitle = billingPage
-        ? (business.retail
-              ? 'Fast counter checkout & product billing'
-              : 'Create orders, manage ${business.tables ? "tables & " : ""}generate bills')
-        : kitchen
-        ? (business.type == 'bakery'
-              ? 'Production Tickets'
-              : 'Kitchen Display System (KDS)')
-        : reviewPage
-        ? '${table?["name"] ?? business.modeLabel(mode)}  ·  $quantity ${quantity == 1 ? "item" : "items"}'
-        : [
-            user['name'],
-            user['role'],
-            if (business.type != 'dine_in') business.typeLabel,
-          ].whereType<String>().map(pretty).join(' · ');
-    final statusIcon = Icon(
-      state['online'] == false
-          ? Icons.cloud_off_outlined
-          : pending > 0
-          ? Icons.cloud_upload_outlined
-          : Icons.cloud_done_outlined,
-      color: pending > 0 ? apricot : mint,
-      size: 19,
-    );
+    final title = reviewPage
+        ? 'Current order'
+        : page == 'Apps'
+        ? 'More'
+        : business.label(page, page);
+    final quantity = reviewPage
+        ? cart.values.fold<int>(0, (n, l) => n + (l['quantity'] as int))
+        : 0;
+    final short = tiny || narrow;
+    final accent = billingPage ? Colors.white : accentInk;
     return Material(
-      color: night,
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0xff071a14), Color(0xff0b3023), ink],
-                ),
-                image: billingPage || kitchen
-                    ? DecorationImage(
-                        image: AssetImage(
-                          kitchen
-                              ? 'assets/service-kds.webp'
-                              : 'assets/service-floor.webp',
-                        ),
-                        fit: BoxFit.cover,
-                        alignment: Alignment.centerRight,
-                        opacity: .2,
-                      )
-                    : null,
-              ),
-            ),
-          ),
-          Positioned.fill(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [night, night.withAlpha(180), night.withAlpha(30)],
-                ),
-              ),
-            ),
-          ),
-          SafeArea(
-            bottom: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    if (!main)
-                      IconButton(
-                        tooltip: 'Back',
-                        onPressed: () => open(landing),
-                        icon: const Icon(
-                          Icons.arrow_back_ios_new_rounded,
-                          color: Colors.white,
-                          size: 20,
-                        ),
-                      )
-                    else
-                      const SizedBox(width: 14),
-                    if (!narrow) ...[
-                      const CustomPaint(
-                        size: Size.square(32),
-                        painter: ChefMark(),
+      color: billingPage
+          ? (nightView ? night : const Color(0xff0b4035))
+          : nightView
+          ? darkBg
+          : paper,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  if (!main)
+                    IconButton(
+                      tooltip: 'Back',
+                      onPressed: busy ? null : goBack,
+                      icon: Icon(
+                        Icons.arrow_back_ios_new_rounded,
+                        color: accent,
+                        size: 21,
                       ),
-                      const SizedBox(width: 9),
-                    ],
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    )
+                  else
+                    Container(
+                      width: 34,
+                      height: 34,
+                      margin: const EdgeInsets.symmetric(horizontal: 6),
+                      decoration: BoxDecoration(
+                        color: billingPage ? Colors.white.withAlpha(20) : ink,
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      padding: const EdgeInsets.all(5),
+                      child: const CustomPaint(painter: ChefMark()),
+                    ),
+                  Expanded(
+                    child: Text(
+                      tiny || billingPage ? title : 'MyOwnResto',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: billingPage ? 21 : 17,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -.65,
+                        color: billingPage ? Colors.white : labelInk,
+                      ),
+                    ),
+                  ),
+                  Tooltip(
+                    message: status,
+                    child: TextButton(
+                      onPressed: locked ? null : () => open('Sync'),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 9),
+                        minimumSize: const Size(42, 36),
+                        backgroundColor: billingPage
+                            ? Colors.white.withAlpha(24)
+                            : panel,
+                        foregroundColor: accent,
+                        shape: const StadiumBorder(),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              tiny ? title : 'MyOwnResto',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 16,
-                                letterSpacing: -.65,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
+                          Icon(
+                            state['online'] == false
+                                ? Icons.cloud_off_outlined
+                                : pending > 0
+                                ? Icons.cloud_upload_outlined
+                                : Icons.cloud_done_outlined,
+                            size: 19,
+                            color: pending > 0
+                                ? Colors.orange.shade700
+                                : accent,
                           ),
-                          if (!tiny)
-                            const FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                'Restaurant Management Suite',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 10,
-                                ),
-                              ),
-                            ),
+                          if (!short && (pending == 0 || size.width > 460)) ...[
+                            const SizedBox(width: 5),
+                            Text(status, style: const TextStyle(fontSize: 12)),
+                          ],
                         ],
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    Tooltip(
-                      message: status,
-                      child: TextButton(
-                        onPressed: () => open('Sync'),
-                        style: TextButton.styleFrom(
-                          backgroundColor: Colors.white.withAlpha(22),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 9),
-                          minimumSize: const Size(48, 36),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
+                  ),
+                  if (size.width >= 360)
+                    IconButton(
+                      tooltip: nightView ? 'Light mode' : 'Dark mode',
+                      onPressed: () => change(() => dim = !dim),
+                      icon: Icon(
+                        nightView
+                            ? Icons.light_mode_outlined
+                            : Icons.dark_mode_outlined,
+                        color: accent,
+                        size: 21,
+                      ),
+                    ),
+                  IconButton(
+                    tooltip: 'Alerts and settings',
+                    onPressed: () => open('Settings'),
+                    icon: Badge(
+                      isLabelVisible: state['push'] == false,
+                      backgroundColor: rust,
+                      child: Icon(
+                        Icons.notifications_none_rounded,
+                        color: accent,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (!tiny && billingPage) servicePicker(),
+              if (!tiny && !billingPage)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 1, 6, 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            statusIcon,
-                            if (!narrow) ...[
-                              const SizedBox(width: 5),
-                              Text(
-                                status,
-                                style: const TextStyle(fontSize: 12),
+                            AnimatedSwitcher(
+                              duration: motion(context, 160),
+                              child: Text(
+                                title,
+                                key: ValueKey(title),
+                                style: TextStyle(
+                                  fontSize: narrow ? 22 : 27,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: -1,
+                                  color: labelInk,
+                                ),
                               ),
-                            ],
+                            ),
+                            if (reviewPage || page == 'Apps')
+                              Text(
+                                reviewPage
+                                    ? '${table?["name"] ?? business.modeLabel(mode)} · $quantity ${quantity == 1 ? 'item' : 'items'}'
+                                    : [
+                                            user['name'],
+                                            user['role'],
+                                            business.typeLabel,
+                                          ]
+                                          .whereType<String>()
+                                          .map(pretty)
+                                          .join(' · '),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: captionInk,
+                                ),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                           ],
                         ),
                       ),
-                    ),
-                    if (size.width >= 360)
-                      IconButton(
-                        tooltip: nightView ? 'Light mode' : 'Dark mode',
-                        onPressed: () => change(() => dim = !dim),
-                        icon: Icon(
-                          nightView
-                              ? Icons.light_mode_outlined
-                              : Icons.dark_mode_outlined,
-                          color: nightView ? apricot : Colors.white,
-                          size: 21,
-                        ),
-                      ),
-                    IconButton(
-                      tooltip: 'Alerts and settings',
-                      onPressed: () => open('Settings'),
-                      icon: Badge(
-                        isLabelVisible: state['push'] == false,
-                        backgroundColor: apricot,
-                        child: const Icon(
-                          Icons.notifications_none_rounded,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                if (!tiny)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 2, 12, 9),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  title,
-                                  style: const TextStyle(
-                                    fontSize: 21,
-                                    letterSpacing: -1,
-                                    fontWeight: FontWeight.w800,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ),
-                              if (!narrow && subtitle.isNotEmpty)
-                                Text(
-                                  subtitle,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        if (billingPage)
-                          ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: size.width * .46,
-                            ),
-                            child: servicePicker(),
-                          ),
-                      ],
-                    ),
+                    ],
                   ),
-              ],
-            ),
+                ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -296,31 +247,28 @@ extension WorkShell on StationState {
       );
     if (rail)
       return Container(
-        decoration: const BoxDecoration(
-          color: night,
-          border: Border(right: BorderSide(color: Color(0xff173b2f))),
+        decoration: BoxDecoration(
+          color: panel,
+          border: Border(right: BorderSide(color: lineColor)),
         ),
         child: NavigationRail(
           scrollable: true,
           minWidth: 78,
-          backgroundColor: night,
-          indicatorColor: apricot,
-          selectedIconTheme: const IconThemeData(color: night, size: 22),
-          unselectedIconTheme: const IconThemeData(
-            color: Colors.white70,
-            size: 21,
-          ),
-          selectedLabelTextStyle: const TextStyle(
+          backgroundColor: panel,
+          indicatorColor: accentInk.withAlpha(30),
+          selectedIconTheme: IconThemeData(color: accentInk, size: 22),
+          unselectedIconTheme: IconThemeData(color: captionInk, size: 21),
+          selectedLabelTextStyle: TextStyle(
             fontFamily: 'Manrope',
             fontSize: 11,
             fontWeight: FontWeight.w800,
-            color: apricot,
+            color: accentInk,
           ),
-          unselectedLabelTextStyle: const TextStyle(
+          unselectedLabelTextStyle: TextStyle(
             fontFamily: 'Manrope',
             fontSize: 11,
             fontWeight: FontWeight.w500,
-            color: Colors.white70,
+            color: captionInk,
           ),
           labelType: NavigationRailLabelType.all,
           selectedIndex: index,
@@ -337,7 +285,9 @@ extension WorkShell on StationState {
                 ),
                 const SizedBox(height: 6),
                 IconButton(
-                  tooltip: pending > 0 ? '$pending pending sync' : 'Offline sync',
+                  tooltip: pending > 0
+                      ? '$pending pending sync'
+                      : 'Offline sync',
                   onPressed: () => open('Sync'),
                   icon: Badge(
                     isLabelVisible: pending > 0,
@@ -347,7 +297,7 @@ extension WorkShell on StationState {
                       state['online'] == false
                           ? Icons.cloud_off_outlined
                           : Icons.cloud_done_outlined,
-                      color: pending > 0 ? apricot : Colors.white70,
+                      color: pending > 0 ? accentInk : captionInk,
                       size: 20,
                     ),
                   ),
@@ -359,7 +309,7 @@ extension WorkShell on StationState {
                     page == 'Settings'
                         ? Icons.settings_rounded
                         : Icons.settings_outlined,
-                    color: page == 'Settings' ? apricot : Colors.white70,
+                    color: page == 'Settings' ? accentInk : captionInk,
                     size: 20,
                   ),
                 ),
@@ -375,31 +325,84 @@ extension WorkShell on StationState {
           ],
         ),
       );
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: nightView ? darkSurface : Colors.white,
-        border: Border(
-          top: BorderSide(color: nightView ? darkEdge : edge),
-        ),
-      ),
-      child: NavigationBar(
-        height: MediaQuery.sizeOf(context).height < 540 ? 60 : 64,
-        backgroundColor: nightView ? darkSurface : Colors.white,
-        indicatorColor: nightView ? apricot : ink,
-        selectedIndex: index,
-        onDestinationSelected: select,
-        animationDuration: motion(context),
-        destinations: [
-          for (final e in entries)
-            NavigationDestination(
-              icon: Icon(e.value, color: nightView ? darkMuted : muted),
-              selectedIcon: Icon(
-                e.value,
-                color: nightView ? night : apricot,
-              ),
-              label: name(e.key),
+    final compact = MediaQuery.sizeOf(context).height < 540;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(10, 4, 10, compact ? 3 : 8),
+        child: Material(
+          color: panel,
+          shape: StadiumBorder(side: BorderSide(color: lineColor)),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.all(4),
+            child: Row(
+              children: [
+                for (final (i, e) in entries.indexed)
+                  Expanded(
+                    child: Semantics(
+                      selected: i == index,
+                      button: true,
+                      label: name(e.key),
+                      child: Tooltip(
+                        message: name(e.key),
+                        excludeFromSemantics: true,
+                        child: InkWell(
+                          customBorder: const StadiumBorder(),
+                          onTap: () => select(i),
+                          child: ExcludeSemantics(
+                            child: AnimatedContainer(
+                              duration: motion(context, 190),
+                              curve: Curves.easeOut,
+                              constraints: const BoxConstraints(minHeight: 44),
+                              padding: const EdgeInsets.symmetric(vertical: 5),
+                              decoration: ShapeDecoration(
+                                shape: const StadiumBorder(),
+                                color: i == index
+                                    ? accentInk.withAlpha(30)
+                                    : Colors.transparent,
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    e.value,
+                                    size: 22,
+                                    color: i == index ? accentInk : captionInk,
+                                  ),
+                                  if (!compact)
+                                    FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 3,
+                                        ),
+                                        child: Text(
+                                          name(e.key),
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: i == index
+                                                ? FontWeight.w800
+                                                : FontWeight.w600,
+                                            color: i == index
+                                                ? accentInk
+                                                : captionInk,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
-        ],
+          ),
+        ),
       ),
     );
   }

@@ -1,5 +1,33 @@
 part of 'main.dart';
 
+String? operationFieldError(String field, String? raw) {
+  final value = raw?.trim() ?? '';
+  if (value.isEmpty) return 'Required';
+  if (const {'amount', 'cash', 'cost'}.contains(field)) {
+    try {
+      if (paise(value) == 0 && field == 'amount')
+        return 'Enter an amount above zero';
+    } on FormatException catch (error) {
+      return error.message;
+    }
+  }
+  if (field == 'qty' &&
+      (!RegExp(r'^\d+(\.\d+)?$').hasMatch(value) ||
+          double.tryParse(value)?.isFinite != true))
+    return 'Enter a valid quantity';
+  if (field == 'partySize' && !RegExp(r'^[1-9]\d*$').hasMatch(value))
+    return 'Enter a positive whole number';
+  if (field == 'time') {
+    final parsed = DateTime.tryParse('${value}Z');
+    if (parsed == null ||
+        parsed.toIso8601String().substring(0, 16).replaceFirst('T', ' ') !=
+            value) {
+      return 'Use a valid date and time in YYYY-MM-DD HH:MM';
+    }
+  }
+  return null;
+}
+
 extension Operations on StationState {
   Future<void> form(
     String title,
@@ -7,24 +35,29 @@ extension Operations on StationState {
     Future<void> Function(Map<String, String>) send,
   ) async {
     final values = <String, String>{};
+    final key = GlobalKey<FormState>();
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
         title: Text(title),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final f in fields.entries)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: TextField(
-                    obscureText: f.key == 'pin',
-                    decoration: InputDecoration(labelText: f.value),
-                    onChanged: (s) => values[f.key] = s.trim(),
+        content: Form(
+          key: key,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final f in fields.entries)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: TextFormField(
+                      validator: (text) => operationFieldError(f.key, text),
+                      obscureText: f.key == 'pin',
+                      decoration: InputDecoration(labelText: f.value),
+                      onChanged: (s) => values[f.key] = s.trim(),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
         actions: [
@@ -34,10 +67,10 @@ extension Operations on StationState {
           ),
           FilledButton(
             onPressed: () {
-              if (fields.keys.every((k) => values[k]?.isNotEmpty == true))
+              if (ModalRoute.of(c)?.isCurrent == true &&
+                  key.currentState!.validate()) {
                 Navigator.pop(c, true);
-              else
-                toast('Complete all fields');
+              }
             },
             child: const Text('Save'),
           ),
@@ -64,107 +97,113 @@ extension Operations on StationState {
       child: ListView(
         padding: const EdgeInsets.all(12),
         children: [
-      Spotlight(
-        locked ? 'Licence needs renewal' : 'My workspace',
-        user['name'] ?? 'Workspace',
-        [
-          user['role'],
-          user['planCode'],
-          user['status'],
-          if (user['expiresAt'] != null)
-            'Expires ' + user['expiresAt'].toString().split('T').first,
-        ].whereType<String>().map(pretty).join('  ·  '),
-        icon: locked ? Icons.lock_clock_outlined : Icons.person_outline_rounded,
-      ),
-      Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: Text(
-          ['MyOwnResto', state['version']].whereType<String>().join(' · '),
-          style: const TextStyle(fontSize: 12, color: muted),
-        ),
-      ),
-      if (user['role'] == 'owner' || mayOpen(user, 'Printers') && !locked)
-        block([
-          if (user['role'] == 'owner')
-            setting(
-              Icons.layers_outlined,
-              'Plans & auto-renewal',
-              () => open('Plans'),
-            ),
-          if (mayOpen(user, 'Payments'))
-            setting(
-              Icons.receipt_long_outlined,
-              'Plan invoices & payments',
-              () => open('Payments'),
-            ),
-          if (mayOpen(user, gatewayPage) && !locked)
-            setting(Icons.credit_card, gatewayPage, () => open(gatewayPage)),
-          if (mayOpen(user, 'Printers') && !locked)
-            setting(
-              Icons.print_outlined,
-              'Printer configuration',
-              () => open('Printers'),
-            ),
-        ]),
-      block([
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          secondary: Icon(
-            dim ? Icons.dark_mode_rounded : Icons.light_mode_outlined,
-            color: accentInk,
+          Spotlight(
+            locked ? 'Licence needs renewal' : 'My workspace',
+            user['name'] ?? 'Workspace',
+            [
+              user['role'],
+              user['planCode'],
+              user['status'],
+              if (user['expiresAt'] != null)
+                'Expires ' + user['expiresAt'].toString().split('T').first,
+            ].whereType<String>().map(pretty).join('  ·  '),
+            icon: locked
+                ? Icons.lock_clock_outlined
+                : Icons.person_outline_rounded,
           ),
-          title: const Text('Dark mode'),
-          subtitle: const Text('Full dark theme across the entire app'),
-          value: dim,
-          onChanged: (v) => change(() => dim = v),
-        ),
-        if (!locked) ...[
-          setting(
-            Icons.notifications_outlined,
-            state['push'] == true
-                ? 'Turn off device alerts'
-                : 'Enable device alerts',
-            () => guard(() async {
-              if (state['push'] == true) {
-                apply(await call('disable'));
-              } else {
-                await call('alerts');
-              }
-            }),
-          ),
-          if (state['push'] == true)
-            setting(
-              Icons.send_outlined,
-              'Send test notification',
-              () => guard(() async {
-                await call('test');
-                toast('Test scheduled. Close the app to verify.');
-              }),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              ['MyOwnResto', state['version']].whereType<String>().join(' · '),
+              style: const TextStyle(fontSize: 12, color: muted),
             ),
-          setting(
-            Icons.cloud_sync_outlined,
-            'Offline bills  ·  $pending pending',
-            () => open('Sync'),
           ),
-        ],
-        setting(Icons.refresh, 'Refresh access', () => sync(manual: true)),
-      ]),
-      setting(Icons.logout, 'Sign out', () async {
-        if (pending > 0 || cart.isNotEmpty) {
-          toast('Finish and sync your orders before signing out');
-          return;
-        }
-        if (await confirm(
-          'Sign out?',
-          'You will need the server to sign in again.',
-        ))
-          guard(() async {
-            timer?.cancel();
-            apply(await call('logout'));
-            pin.clear();
-            phone.clear();
-          });
-      }),
+          if (user['role'] == 'owner' || mayOpen(user, 'Printers') && !locked)
+            block([
+              if (user['role'] == 'owner')
+                setting(
+                  Icons.layers_outlined,
+                  'Plans & auto-renewal',
+                  () => open('Plans'),
+                ),
+              if (mayOpen(user, 'Payments'))
+                setting(
+                  Icons.receipt_long_outlined,
+                  'Plan invoices & payments',
+                  () => open('Payments'),
+                ),
+              if (mayOpen(user, gatewayPage) && !locked)
+                setting(
+                  Icons.credit_card,
+                  gatewayPage,
+                  () => open(gatewayPage),
+                ),
+              if (mayOpen(user, 'Printers') && !locked)
+                setting(
+                  Icons.print_outlined,
+                  'Printer configuration',
+                  () => open('Printers'),
+                ),
+            ]),
+          block([
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: Icon(
+                dim ? Icons.dark_mode_rounded : Icons.light_mode_outlined,
+                color: accentInk,
+              ),
+              title: const Text('Dark mode'),
+              subtitle: const Text('Full dark theme across the entire app'),
+              value: dim,
+              onChanged: (v) => change(() => dim = v),
+            ),
+            if (!locked) ...[
+              setting(
+                Icons.notifications_outlined,
+                state['push'] == true
+                    ? 'Turn off device alerts'
+                    : 'Enable device alerts',
+                () => guard(() async {
+                  if (state['push'] == true) {
+                    apply(await call('disable'));
+                  } else {
+                    await call('alerts');
+                  }
+                }),
+              ),
+              if (state['push'] == true)
+                setting(
+                  Icons.send_outlined,
+                  'Send test notification',
+                  () => guard(() async {
+                    await call('test');
+                    toast('Test scheduled. Close the app to verify.');
+                  }),
+                ),
+              setting(
+                Icons.cloud_sync_outlined,
+                'Offline bills  ·  $pending pending',
+                () => open('Sync'),
+              ),
+            ],
+            setting(Icons.refresh, 'Refresh access', () => sync(manual: true)),
+          ]),
+          setting(Icons.logout, 'Sign out', () async {
+            if (pending > 0 || cart.isNotEmpty) {
+              toast('Finish and sync your orders before signing out');
+              return;
+            }
+            if (await confirm(
+              'Sign out?',
+              'You will need the server to sign in again.',
+            ))
+              guard(() async {
+                timer?.cancel();
+                apply(await call('logout'));
+                pin.clear();
+                phone.clear();
+              });
+          }),
         ],
       ),
     ),
@@ -189,7 +228,8 @@ extension Operations on StationState {
         .where((o) => o['status'] == 'settled' && o['paymentMode'] != 'test')
         .fold<num>(0, (a, o) => a + (o['totalPaise'] ?? 0));
     final controls = <Widget>[
-      if (['Orders', 'Dashboard', 'Sales analysis'].contains(page))
+      if (can('view_reports') &&
+          ['Orders', 'Dashboard', 'Sales analysis'].contains(page))
         Spotlight(
           'Settled sales',
           money(sum),
@@ -198,7 +238,7 @@ extension Operations on StationState {
 
       if (page == 'Orders' && !fullHistory && currentRows.length >= 100)
         block([
-          const Text('Filters and downloads cover the latest 100 orders.'),
+          const Text('Showing the latest 100 orders.'),
           action(
             'Load full history',
             () => guard(() async {
@@ -239,8 +279,7 @@ extension Operations on StationState {
             {'category': 'Category', 'amount': 'Amount in ₹'},
             (v) => mutate('expenses', {
               'category': v['category'],
-              'amountPaise': ((double.tryParse(v['amount']!) ?? 0) * 100)
-                  .round(),
+              'amountPaise': paise(v['amount']),
             }),
           ),
         ),
@@ -275,22 +314,11 @@ extension Operations on StationState {
               'qty': 'Opening quantity',
             },
             (v) async {
-              final cost = double.tryParse(v['cost']!),
-                  qty = double.tryParse(v['qty']!);
-              if (cost == null ||
-                  qty == null ||
-                  !cost.isFinite ||
-                  !qty.isFinite ||
-                  cost < 0 ||
-                  qty < 0) {
-                toast('Enter a valid cost and quantity');
-                return;
-              }
               await mutate('inventory/ingredients', {
                 'name': v['name'],
                 'unit': v['unit'],
-                'costPerUnitPaise': (cost * 100).round(),
-                'openingQty': qty,
+                'costPerUnitPaise': paise(v['cost']),
+                'openingQty': double.parse(v['qty']!),
               });
             },
           ),
@@ -320,6 +348,7 @@ extension Operations on StationState {
           padding: const EdgeInsets.only(bottom: 8),
           child: TextFormField(
             key: ValueKey(page),
+            initialValue: filter,
             decoration: InputDecoration(
               hintText: 'Search $page',
               prefixIcon: const Icon(Icons.search),
@@ -438,13 +467,8 @@ extension Operations on StationState {
     id == null ? 'Open shift' : 'Close shift',
     {'cash': 'Cash in ₹'},
     (v) async {
-      final amount = double.tryParse(v['cash']!);
-      if (amount == null || !amount.isFinite || amount < 0) {
-        toast('Invalid amount');
-        return;
-      }
       await mutate(id == null ? 'shifts/open' : 'shifts/$id/close', {
-        (id == null ? 'openingPaise' : 'actualPaise'): (amount * 100).round(),
+        (id == null ? 'openingPaise' : 'actualPaise'): paise(v['cash']),
       });
     },
   );
@@ -593,8 +617,7 @@ extension Operations on StationState {
               toast('Finish your current bill first');
               return;
             }
-            table = r;
-            mode = 'dine_in';
+            setService('dine_in', selected: r);
             open('Billing');
           }),
         if (billing && s == 'free')
@@ -603,8 +626,7 @@ extension Operations on StationState {
               toast('Finish your current bill first');
               return;
             }
-            table = r;
-            mode = 'dine_in';
+            setService('dine_in', selected: r);
             open('Billing');
           }),
       ], color: s == 'free' ? (nightView ? darkSurfaceAlt : mint) : panel);
@@ -644,9 +666,11 @@ extension Operations on StationState {
           title: Text('$label'),
           subtitle: Text(money(price(r))),
           value: r['isAvailable'] == true,
-          onChanged: (v) => mutate('menu/items/$id/availability', {
-            'isAvailable': v,
-          }, method: 'PATCH'),
+          onChanged: busy
+              ? null
+              : (v) => mutate('menu/items/$id/availability', {
+                  'isAvailable': v,
+                }, method: 'PATCH'),
         ),
         const Divider(),
         ...dishActions(r),
@@ -680,7 +704,10 @@ extension Operations on StationState {
               'isActive': !r['isActive'],
             }, method: 'PATCH');
         }),
-      ...details(page == 'Billing details' ? r['buyer'] : r),
+      if (page == 'Billing details' && r['buyer'] is! RowData)
+        const Text('Add billing details to personalise your invoices.')
+      else
+        ...details(page == 'Billing details' ? r['buyer'] : r),
     ]);
   }
 

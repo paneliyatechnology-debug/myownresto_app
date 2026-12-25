@@ -14,13 +14,15 @@ int tax(RowData line) => _lineTax(line, gross(line));
 /// Amounts are in paise. Round GST per line, then the payable bill once
 /// to the nearest rupee, matching the Android offline validator.
 final class BillTotals {
-  const BillTotals._(this.subtotal, this.gst);
+  const BillTotals._(this.subtotal, this.gst, this.charge);
+  final int charge;
   final int subtotal;
   final int gst;
-  int get payable => ((subtotal + gst + 50) ~/ 100) * 100;
-  int get rounding => payable - subtotal - gst;
+  int get payable => ((subtotal + gst + charge + 50) ~/ 100) * 100;
+  int get rounding => payable - subtotal - gst - charge;
 
-  factory BillTotals.from(Iterable<RowData> lines) {
+  factory BillTotals.from(Iterable<RowData> lines, {int charge = 0}) {
+    if (charge < 0) throw ArgumentError.value(charge);
     int subtotal = 0, gst = 0;
     for (final line in lines) {
       final amount = gross(line);
@@ -28,7 +30,7 @@ final class BillTotals {
       subtotal += line['inclusive'] ? amount - duty : amount;
       gst += duty;
     }
-    return BillTotals._(subtotal, gst);
+    return BillTotals._(subtotal, gst, charge);
   }
 }
 
@@ -46,6 +48,15 @@ num quantity(String? value) {
   return n;
 }
 
+// Outlet settings can restrict a dish, but cannot undo a menu-wide disable.
+bool dishEnabled(RowData item) =>
+    item['isAvailable'] != false &&
+    item['outletOverride']?['isAvailable'] != false;
+
+bool sellable(RowData item, String mode) =>
+    dishEnabled(item) &&
+    item[mode == 'dine_in' ? 'dineInAvailable' : 'takeawayAvailable'] != false;
+
 RowData effectiveDish(RowData item, DateTime now) {
   final override = item['outletOverride'];
   final rules = rows(item['happyHourRules']);
@@ -53,9 +64,11 @@ RowData effectiveDish(RowData item, DateTime now) {
   final result = <String, dynamic>{
     ...item,
     if (override != null) ...{
-      'isAvailable': override['isAvailable'],
-      'basePricePaise': override['pricePaise'],
-      'discountedPricePaise': null,
+      'isAvailable': dishEnabled(item),
+      if (override['pricePaise'] != null) ...{
+        'basePricePaise': override['pricePaise'],
+        'discountedPricePaise': null,
+      },
     },
   };
   final time =

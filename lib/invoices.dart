@@ -237,7 +237,7 @@ Future<Uint8List> invoicePdf(
                 'roundOffPaise',
               ])
                 if ((r[k] ?? 0) != 0)
-                  sum(pretty(k), k == 'discountPaise' ? -r[k] : r[k]),
+                  sum(k=='deliveryChargePaise'?chargeLabel(r['orderType']??'delivery'):pretty(k), k == 'discountPaise' ? -r[k] : r[k]),
             sum(
               test
                   ? 'Simulated total'
@@ -311,7 +311,7 @@ extension InvoiceDownloads on StationState {
         'totalPaise': r['total'],
         'subtotalPaise': subtotal,
         'gstPaise': gst,
-        'roundOffPaise': r['total'] - subtotal - gst,
+        'roundOffPaise': r['total'] - subtotal - gst - (r['deliveryChargePaise']??0),
         'items': [
           for (final l in lines) {...l, 'itemName': l['name']},
         ],

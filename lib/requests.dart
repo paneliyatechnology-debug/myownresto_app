@@ -35,6 +35,7 @@ extension StationRequests on StationState {
       }
       quietPolls = 0;
       change(() {
+        if (name == 'Menu' && billing) state['menu'] = result;
         if (name == 'Tables') state['tables'] = result;
         records = result;
         error = '';
@@ -56,14 +57,51 @@ extension StationRequests on StationState {
     String? key,
   }) => guard(() async {
     if (!mayOpen(user, page) || (locked && !ownerBilling(user, page))) return;
-    await api(path, method: method, body: payload, key: key);
-    if (path.startsWith('menu/')) {
+    final result = await api(path, method: method, body: payload, key: key);
+    if (!mounted) return;
+    if (path.startsWith('menu/items/') &&
+        path.endsWith('/availability') &&
+        result is RowData &&
+        result['id'] != null &&
+        result['isAvailable'] is bool) {
+      _applyAvailability({
+        result['id'] as String,
+      }, result['isAvailable'] as bool);
+    } else if (path == 'menu/items/bulk' &&
+        const {'enable', 'disable'}.contains(payload['action'])) {
+      _applyAvailability(
+        Set<String>.from(payload['itemIds']),
+        payload['action'] == 'enable',
+      );
+    } else if (path.startsWith('menu/')) {
       await refreshCatalog();
     } else {
       await load(page);
     }
     toast('Saved');
+    if (path == 'menu/items' &&
+        result is Map &&
+        result['item'] is Map &&
+        mounted &&
+        page == 'Menu' &&
+        mayOpen(user, 'Recipes')) {
+      await reviewDishRecipe(RowData.from(result['item']));
+    }
   });
+
+  void _applyAvailability(Set<String> ids, bool enabled) {
+    List<RowData> update(List<RowData> menu) => [
+      for (final item in menu)
+        if (ids.contains(item['id']))
+          {...item, 'isAvailable': enabled}
+        else
+          item,
+    ];
+    change(() {
+      if (billing) state['menu'] = update(rows(state['menu']));
+      if (page == 'Menu' && records != null) records = update(currentRows);
+    });
+  }
 
   // Refresh the cached catalogue and the editor from one response.
   Future<void> refreshCatalog() async {
@@ -108,11 +146,9 @@ extension StationRequests on StationState {
         outletTypeOverride = type;
         outletSettingsOverride = overrides;
         if (cart.isEmpty && !business.modes.contains(mode)) {
-          mode = business.firstMode;
-          table = null;
+          setService(defaultMode);
         } else if (cart.isEmpty && type == 'cloud_kitchen') {
-          mode = business.firstMode;
-          table = null;
+          setService(defaultMode);
         }
       });
     } catch (_) {

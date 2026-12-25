@@ -59,13 +59,6 @@ extension StationControls on StationState {
               : (nightView && color == mint ? darkSurfaceAlt : color),
           borderRadius: BorderRadius.circular(18),
           border: Border.all(color: lineColor),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withAlpha(nightView ? 50 : 12),
-              blurRadius: 14,
-              offset: const Offset(0, 4),
-            ),
-          ],
         ),
         child: Material(
           type: MaterialType.transparency,
@@ -98,7 +91,7 @@ extension StationControls on StationState {
         vertical: compact ? 6 : 8,
       ),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(compact ? 9 : 10),
+        borderRadius: BorderRadius.circular(compact ? 13 : 16),
       ),
       textStyle: TextStyle(
         fontFamily: 'Manrope',

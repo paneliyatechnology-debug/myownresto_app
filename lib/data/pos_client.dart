@@ -22,6 +22,20 @@ class RequestPool {
   }
 }
 
+// Sort parameter names only. Repeated values stay in their original order.
+String readKey(String path) {
+  if (!path.contains('?')) return path;
+  final uri = Uri.parse(path);
+  final params = uri.queryParametersAll;
+  return uri
+      .replace(
+        queryParameters: {
+          for (final name in params.keys.toList()..sort()) name: params[name]!,
+        },
+      )
+      .toString();
+}
+
 /// A client belongs to a single staff session. Invalidate it on sign-out
 /// even if the next login will use the same outlet and staff ID.
 final class PosClient {
@@ -71,7 +85,7 @@ final class PosClient {
           _pool.clear();
         }
       }
-      return await _pool.read(path, send);
+      return await _pool.read(readKey(path), send);
     } finally {
       _checkOpen();
     }

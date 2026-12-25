@@ -2,7 +2,7 @@ part of '../../main.dart';
 
 extension OrderReview on StationState {
   Widget review() {
-    final totals = BillTotals.from(cart.values);
+    final totals = billTotals;
     final sum = totals.payable;
     final byId = {for (final r in rows(state['menu'])) r['id']: r};
     final settle =
@@ -40,11 +40,14 @@ extension OrderReview on StationState {
         );
     Widget line(MapEntry<String, RowData> e) {
       final l = e.value;
+      final dish = byId[l['itemId']];
+      final disabled = dish != null && !sellable(dish, mode);
       void remove({bool all = false}) => change(() {
         if (all || --l['quantity'] == 0) cart.remove(e.key);
         if (cart.isEmpty) {
+          extraPaise = null;
           category = '';
-          page = 'Billing';
+          goBack();
         }
       });
       return Column(
@@ -70,6 +73,11 @@ extension OrderReview on StationState {
                         fontWeight: FontWeight.w800,
                       ),
                     ),
+                    if (disabled)
+                      const Text(
+                        'Unavailable for new orders',
+                        style: TextStyle(color: rust),
+                      ),
                     Text(
                       money(l['unitPricePaise']),
                       style: TextStyle(color: captionInk),
@@ -102,7 +110,9 @@ extension OrderReview on StationState {
               IconButton(
                 color: labelInk,
                 tooltip: 'Increase',
-                onPressed: busy ? null : () => change(() => l['quantity']++),
+                onPressed: busy || disabled
+                    ? null
+                    : () => change(() => l['quantity']++),
                 icon: const Icon(Icons.add_rounded),
               ),
               Expanded(
@@ -136,8 +146,22 @@ extension OrderReview on StationState {
     }
 
     final summary = block([
+      if (acceptsFee)
+        TextButton.icon(
+          onPressed: busy ? null : () => editFee(),
+          icon: Icon(
+            orderFee > 0
+                ? Icons.edit_outlined
+                : Icons.add_circle_outline_rounded,
+            size: 18,
+          ),
+          label: Text(
+            '${orderFee > 0 ? "Edit" : "Add"} ${chargeLabel(mode).toLowerCase()}',
+          ),
+        ),
       amount('Subtotal', totals.subtotal),
       amount('GST', totals.gst),
+      if (orderFee > 0) amount(chargeLabel(mode), orderFee),
       if (totals.rounding != 0) amount('Rounding', totals.rounding),
       amount('Total', sum, finalRow: true),
     ]);
@@ -152,7 +176,12 @@ extension OrderReview on StationState {
                 foregroundColor: night,
                 padding: const EdgeInsets.symmetric(horizontal: 6),
               ),
-              onPressed: busy || cart.isEmpty ? null : () => save(''),
+              onPressed: busy || cart.isEmpty
+                  ? null
+                  : () async {
+                      if (await editFee(onlyIfUnset: true) && mounted)
+                        await save('');
+                    },
               icon: const Icon(Icons.print_outlined, size: 20),
               label: const FittedBox(
                 fit: BoxFit.scaleDown,
@@ -170,6 +199,8 @@ extension OrderReview on StationState {
                 onPressed: busy
                     ? null
                     : () async {
+                        if (!await editFee(onlyIfUnset: true) || !mounted)
+                          return;
                         final m = await payment();
                         if (m != null && mounted) save(m);
                       },

@@ -204,13 +204,14 @@ extension PrinterTools on StationState {
         'subtotalPaise',
         'discountPaise',
         'serviceChargePaise',
+        if((r['deliveryChargePaise']??0)>0)'deliveryChargePaise',
         'cgstPaise',
         'sgstPaise',
         'roundOffPaise',
         'totalPaise',
         'paidPaise',
       ])
-        if (r[k] != null) '${pretty(k)}  ${money(r[k])}',
+        if (r[k] != null) '${k=="deliveryChargePaise"?chargeLabel(r["orderType"]??"delivery"):pretty(k)}  ${money(r[k])}',
     ];
     final route = await pick('Print bill', {
       'android': 'Android print dialog',

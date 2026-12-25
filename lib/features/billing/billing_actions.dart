@@ -4,15 +4,14 @@ extension BillingActions on StationState {
   void _resetBill() {
     category = '';
     cart.clear();
-    table = null;
-    mode = 'takeout';
+    setService(orderModes.contains(mode) ? mode : defaultMode);
     query = '';
   }
 
   Future<void> add(RowData item) async {
     if (mode == 'dine_in' && table == null) {
-      open('Tables');
-      return;
+      await chooseService('dine_in');
+      if (!mounted || table == null || page != 'Billing') return;
     }
     final variants = rows(item['variants']);
     RowData? v;
@@ -24,10 +23,16 @@ extension BillingActions on StationState {
     }
     final extras = await selectExtras(rows(item['addons']));
     if (extras == null || !mounted) return;
+    // Availability may change while a variant or extras sheet is open.
+    final current = rows(state['menu'])
+        .firstWhereOrNull((r) => r['id'] == item['id']);
+    if (current == null || !sellable(current, mode)) {
+      toast('This dish is no longer available');
+      return;
+    }
     if (!MediaQuery.disableAnimationsOf(context))
       unawaited(HapticFeedback.selectionClick());
     change(() {
-      showCartBar = true;
       addDish(cart, item, variant: v, extras: extras);
     });
   }
@@ -38,7 +43,11 @@ extension BillingActions on StationState {
     'card': 'Card · already received',
   });
   Future<void> save(String method) async {
-    final amount = total(cart.values);
+    if (!orderModes.contains(mode) || (mode == 'dine_in' && table == null)) {
+      toast('Select a valid order type and table first');
+      return;
+    }
+    final amount = billTotals.payable;
     if (table?['activeOrderId'] != null && state['online'] != true) {
       toast('Reconnect to edit a shared order');
       return;
@@ -72,6 +81,7 @@ extension BillingActions on StationState {
         'method': method,
         'orderType': mode,
         'total': amount,
+        if (orderFee > 0) 'deliveryChargePaise': orderFee,
         'lines': cart.values.toList(),
         if (table != null) 'tableId': table!['id'],
         'time': DateTime.now().millisecondsSinceEpoch,

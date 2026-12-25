@@ -33,6 +33,12 @@ class PosMessaging:FirebaseMessagingService(){
             Notification.Builder(this,channel)
         }else Notification.Builder(this)
         val open=Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        if (data["kind"] == "ready" && !data["ticketId"].isNullOrEmpty()) {
+            // Extras alone do not distinguish PendingIntents for multiple tickets.
+            open.action = "com.myownresto.mobile.READY." + data["ticketId"]
+            open.putExtra("ticketScope", data["scope"])
+            open.putExtra("readyTicket", data["ticketId"])
+        }
         val action=PendingIntent.getActivity(this,0,open,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val alert=builder.setSmallIcon(R.drawable.alert).setContentTitle(data["title"]).setContentText(data["body"])
             .setStyle(Notification.BigTextStyle().bigText(data["body"])).setContentIntent(action)
