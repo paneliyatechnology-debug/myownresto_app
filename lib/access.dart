@@ -2,7 +2,8 @@ part of 'main.dart';
 
 extension Access on StationState {
   Future<void> recheck() async {
-    if (!mounted ||
+    if (displayOnly ||
+        !mounted ||
         checking ||
         (nextCheck?.isAfter(DateTime.now()) ?? false) ||
         !signed ||

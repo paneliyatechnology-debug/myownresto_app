@@ -280,14 +280,7 @@ extension Additional on StationState {
           'address': 'Address',
         }, (v) => mutate('outlets', v)),
       ),
-    if (page == 'AI assistant')
-      action(
-        'Ask a question',
-        () =>
-            ask('ai/assistant', {'question': 'Your question'}, 'AI assistant'),
-      ),
-    if (page == 'QR codes' && can('edit_menu'))
-      action('Generate table codes', () => mutate('qr-codes/tables', {})),
+
     if (page == 'Tables' && can('manage_outlets')) ...[
       action(
         'New area',
@@ -363,6 +356,22 @@ extension Additional on StationState {
       'received': 'reconcile',
     }[s];
     return [
+      if (page == 'Staff' &&
+          (user['role'] == 'owner' || editable(r) || r['id'] == user['id']))
+        action(
+          r['email'] == null ? 'Add login email' : 'Change login email',
+          () => form('Login email', {'email': 'Email address'}, (v) async {
+            final email = v['email'] ?? '';
+            if (email.isEmpty) {
+              toast('Enter an email address');
+              return;
+            }
+            await mutate('staff/$id', {
+              'email': email.toLowerCase(),
+            }, method: 'PATCH');
+          }),
+          light: true,
+        ),
       if (page == 'Staff' && editable(r))
         Wrap(
           spacing: 5,
@@ -541,32 +550,6 @@ extension Additional on StationState {
           ))
             await mutate('multi-outlet/transfers/$id/$next', {});
         }),
-      if (page == 'Online menu' && can('edit_menu'))
-        for (final k in r.keys.where((k) => r[k] is bool))
-          SwitchListTile(
-            title: Text(pretty(k)),
-            value: r[k],
-            onChanged: busy
-                ? null
-                : (v) =>
-                      mutate('online-menu/settings', {k: v}, method: 'PATCH'),
-          ),
-      if (page == 'QR codes') ...[
-        if (s == 'active' && r['qrToken'] != null)
-          Center(
-            child: CustomPaint(
-              size: const Size.square(190),
-              painter: CodePainter('${state["origin"]}/qr/${r["qrToken"]}'),
-            ),
-          ),
-        if (can('edit_menu'))
-          action(
-            s == 'active' ? 'Disable QR' : 'Activate QR',
-            () => mutate('qr-codes/$id', {
-              'status': s == 'active' ? 'inactive' : 'active',
-            }, method: 'PATCH'),
-          ),
-      ],
     ];
   }
 
@@ -586,52 +569,81 @@ extension Additional on StationState {
             compact: true,
             icon: Icons.cancel_outlined,
           ),
+        if (can('settle_bill') &&
+            due >= 100 &&
+            (r['paidPaise'] ?? 0) == 0 &&
+            r['paymentMode'] != 'test')
+          action(
+            'UPI QR',
+            () => guard(
+              () => showPaymentQr(
+                id,
+                due,
+                version: r['version'],
+                number: r['orderNumber'],
+              ),
+            ),
+            light: true,
+            compact: true,
+            icon: Icons.qr_code,
+          ),
         if (can('settle_bill') && due > 1)
-          action('Split payment', () async {
-            final first = await payment();
-            if (first == null) return;
-            final second = await payment();
-            if (second == null) return;
-            await form('$first + $second', {'value': 'First payment ₹'}, (
-              v,
-            ) async {
-              final n = paise(v['value']);
-              if (n <= 0 || n >= due)
-                return toast('Enter less than the balance due');
-              if (!await confirm(
-                'Confirm payment?',
-                '$first ${money(n)} + $second ${money(due - n)}',
-              ))
-                return;
-              final key = 'split-$id-$due';
-              await mutate('payments/settle', {
-                'orderId': id,
-                'splits': [
-                  {
-                    'method': first,
-                    'amountPaise': n,
-                    'idempotencyKey': '$key-1',
-                  },
-                  {
-                    'method': second,
-                    'amountPaise': due - n,
-                    'idempotencyKey': '$key-2',
-                  },
-                ],
-              }, key: key);
-            });
-          }, light: true, compact: true, icon: Icons.call_split_rounded),
+          action(
+            'Split payment',
+            () async {
+              final first = await payment();
+              if (first == null) return;
+              final second = await payment();
+              if (second == null) return;
+              await form('$first + $second', {'value': 'First payment ₹'}, (
+                v,
+              ) async {
+                final n = paise(v['value']);
+                if (n <= 0 || n >= due)
+                  return toast('Enter less than the balance due');
+                if (!await confirm(
+                  'Confirm payment?',
+                  '$first ${money(n)} + $second ${money(due - n)}',
+                ))
+                  return;
+                final key = 'split-$id-$due';
+                await mutate('payments/settle', {
+                  'orderId': id,
+                  'splits': [
+                    {
+                      'method': first,
+                      'amountPaise': n,
+                      'idempotencyKey': '$key-1',
+                    },
+                    {
+                      'method': second,
+                      'amountPaise': due - n,
+                      'idempotencyKey': '$key-2',
+                    },
+                  ],
+                }, key: key);
+              });
+            },
+            light: true,
+            compact: true,
+            icon: Icons.call_split_rounded,
+          ),
       ],
       if (can('refund') && s == 'settled')
         action(
           'Refund',
           () async {
-            final p = await choose('Payment', await lookup('payments/order/$id'));
+            final p = await choose(
+              'Payment',
+              await lookup('payments/order/$id'),
+            );
             if (p != null)
               await form('Refund', {'value': 'Amount ₹'}, (v) async {
                 final n = paise(v['value']);
                 if (n > 0 && await confirm('Confirm refund?', money(n)))
-                  await mutate('payments/${p["id"]}/refund', {'amountPaise': n});
+                  await mutate('payments/${p["id"]}/refund', {
+                    'amountPaise': n,
+                  });
               });
           },
           light: true,

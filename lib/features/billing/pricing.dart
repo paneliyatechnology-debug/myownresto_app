@@ -14,23 +14,54 @@ int tax(RowData line) => _lineTax(line, gross(line));
 /// Amounts are in paise. Round GST per line, then the payable bill once
 /// to the nearest rupee, matching the Android offline validator.
 final class BillTotals {
-  const BillTotals._(this.subtotal, this.gst, this.charge);
+  const BillTotals._(
+    this.subtotal,
+    this.gst,
+    this.charge,
+    this.discount,
+    this.service,
+  );
+  final int discount, service;
   final int charge;
   final int subtotal;
   final int gst;
-  int get payable => ((subtotal + gst + charge + 50) ~/ 100) * 100;
-  int get rounding => payable - subtotal - gst - charge;
+  int get payable =>
+      ((subtotal - discount + gst + charge + service + 50) ~/ 100) * 100;
+  int get rounding => payable - subtotal + discount - gst - charge - service;
 
-  factory BillTotals.from(Iterable<RowData> lines, {int charge = 0}) {
+  factory BillTotals.from(
+    Iterable<RowData> lines, {
+    int charge = 0,
+    int discount = 0,
+    int serviceRate = 0,
+  }) {
     if (charge < 0) throw ArgumentError.value(charge);
     int subtotal = 0, gst = 0;
-    for (final line in lines) {
-      final amount = gross(line);
+    final items = lines.toList();
+    final base = items.fold<int>(0, (sum, l) => sum + gross(l));
+    final applied = discount.clamp(0, base).toInt();
+    var left = applied;
+    for (final (index, line) in items.indexed) {
+      final full = gross(line);
+      final share = left == 0
+          ? 0
+          : (index == items.length - 1 ? left : (applied * full / base).round())
+                .clamp(0, left)
+                .clamp(0, full)
+                .toInt();
+      left -= share;
+      final amount = full - share;
       final duty = _lineTax(line, amount);
       subtotal += line['inclusive'] ? amount - duty : amount;
       gst += duty;
     }
-    return BillTotals._(subtotal, gst, charge);
+    return BillTotals._(
+      subtotal + applied,
+      gst,
+      charge,
+      applied,
+      ((base - applied) * serviceRate / 100).round(),
+    );
   }
 }
 

@@ -1,3 +1,4 @@
+import 'dart:math' show Random;
 import 'dart:async';
 import 'dart:convert';
 
@@ -32,6 +33,8 @@ export 'features/billing/cart.dart';
 export 'features/billing/pricing.dart';
 
 part 'design.dart';
+part 'features/billing/customer_qr.dart';
+part 'features/billing/outlet_display.dart';
 part 'ui/station_controls.dart';
 part 'features/billing/billing_actions.dart';
 part 'features/billing/picker.dart';
@@ -50,8 +53,10 @@ part 'gateway.dart';
 part 'printers.dart';
 part 'dishes.dart';
 part 'operations.dart';
+part 'service_desk.dart';
 part 'access.dart';
 part 'actions.dart';
+part 'resto_ai.dart';
 part 'reports.dart';
 part 'features/reports/summary.dart';
 part 'device.dart';
@@ -118,6 +123,13 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
       category = '';
   RowData? table;
   int? extraPaise;
+  String guestName = '', guestPhone = '';
+  int discountPaise = 0, serviceRate = 0;
+  void resetDetails() {
+    guestName = guestPhone = '';
+    discountPaise = serviceRate = 0;
+  }
+
   bool loadingTables = false;
   final photos = DishImages();
   bool compactMenu = false, showPin = false;
@@ -151,6 +163,7 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
   bool loading = false;
   String get scope =>
       ['tenantId', 'outletId', 'id'].map((s) => user[s]).join(':');
+  bool get displayOnly => user['role'] == 'qr_display';
   bool get signed => user['id'] != null;
   bool get locked =>
       state['locked'] == true ||
@@ -213,6 +226,7 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
       }
       outletTypeLoaded = false;
       cart.clear();
+      resetDetails();
       table = null;
     });
   }
@@ -252,7 +266,7 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
   }
 
   Future<void> sync({bool manual = false, bool uploadOnly = false}) async {
-    if (!signed || syncing) return;
+    if (displayOnly || !signed || syncing) return;
     final session = _client;
     setState(() => syncing = true);
     try {
@@ -261,7 +275,14 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
       nextCheck = DateTime.now().add(const Duration(seconds: 30));
       apply(uploadOnly ? {...state, ...s as RowData} : s);
       if (!mayOpen(user, page)) open(landing, reset: true);
-      if (manual) toast(pending == 0 ? 'Up to date' : 'Check pending bills');
+      if (manual)
+        toast(
+          state['online'] != true
+              ? 'Offline · saved bills will retry'
+              : pending == 0
+              ? 'Up to date'
+              : 'Check pending bills',
+        );
       if (page == 'Sync') await load(page);
     } catch (e) {
       if (session == _client &&
@@ -293,6 +314,7 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
         toast('Alerts unavailable. Retry from Settings.');
         return;
       }
+      if (displayOnly) return;
       if (event.method == 'offline') reconnectTimer?.cancel();
       if (event.method == 'online' && signed) {
         final session = _client;
@@ -323,6 +345,7 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
     guard(() async {
       apply(await call('state'));
       started = true;
+      if (displayOnly) return;
       unawaited(_consumeTicket());
       if (signed) {
         open(landing, reset: true);
@@ -354,14 +377,19 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
   }
 
   void signIn() => guard(() async {
-    final number = phone.text.replaceAll(RegExp(r'[\s-]'), '');
-    if (number.isEmpty || pin.text.isEmpty) {
-      toast('Enter your number and PIN');
+    final number = loginIdentifier(phone.text);
+    if (number == null) {
+      toast('Enter a valid email or mobile number');
+      return;
+    }
+    if (!RegExp(r'^\d{4,6}$').hasMatch(pin.text)) {
+      toast('Enter a 4–6 digit PIN');
       return;
     }
     apply(await call('login', {'phone': number, 'pin': pin.text}));
     showPin = false;
     pin.clear();
+    if (displayOnly) return;
     nextCheck = DateTime.now().add(const Duration(seconds: 30));
     open(landing, reset: true);
     await call('alerts', {'auto': true});
@@ -441,6 +469,12 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    if (displayOnly)
+      return OutletDisplay(
+        key: ValueKey(scope),
+        client: _client,
+        logout: signOut,
+      );
     final main =
         _history.isEmpty && (page == landing || locked && page == "Settings");
     final size = MediaQuery.sizeOf(context);
@@ -521,6 +555,8 @@ class StationState extends ConsumerState<Station> with WidgetsBindingObserver {
                                 : locked && !ownerBilling(user, page) ||
                                       !mayOpen(user, page)
                                 ? settings()
+                                : page == 'AI assistant'
+                                ? _Chat(key: ValueKey(scope), station: this)
                                 : page == 'Billing'
                                 ? catalog()
                                 : page == 'Review bill'

@@ -3,6 +3,14 @@ import 'package:collection/collection.dart';
 import '../core/data.dart';
 import '../core/access_policy.dart';
 
+List<RowData> _snapshot(dynamic data, String field) {
+  final list = data is Map ? data[field] : data;
+  if (list is! List || list.any((item) => item is! RowData)) {
+    throw FormatException('Invalid $field response');
+  }
+  return list.cast<RowData>().toList();
+}
+
 /// Reads a snapshot for one screen. Only the caller commits the result.
 final class RecordsRepository {
   const RecordsRepository({required this.api, required this.call});
@@ -29,12 +37,13 @@ final class RecordsRepository {
     if (name == 'Tables' && state['online'] == false)
       return rows(state['tables']);
     String path = routes[name]!.$3;
+    if (name == 'Bookings' && fullHistory) path += '?history=1';
     if (['Reports', 'Cash sessions', 'Journals'].contains(name))
       path += '?outletId=${user["outletId"]}';
     if (['Orders', 'Sales analysis'].contains(name)) {
       final all = <String, RowData>{};
       for (int offset = 0; ; offset += 100) {
-        final batch = rows(await api('$path&offset=$offset'));
+        final batch = _snapshot(await api('$path&offset=$offset'), 'orders');
         if (stale()) return [];
         final old = all.length;
         for (final r in batch) {
@@ -53,7 +62,8 @@ final class RecordsRepository {
       for (int index = 0; ; index++) {
         final data = await api('$path&page=$index');
         if (stale()) return [];
-        final batch = rows(data['items']);
+        if (data is Map && data.isEmpty) break; // Empty legacy history page.
+        final batch = _snapshot(data, 'items');
         if (batch.isEmpty) break;
         if (const DeepCollectionEquality().equals(previous, batch))
           throw StateError('History pagination did not advance');
@@ -63,8 +73,11 @@ final class RecordsRepository {
       }
       return out;
     }
-    final data = await api(path);
+    final data = await api(name == 'Recipes' ? '$path?view=directory' : path);
     if (stale()) return [];
+    if (name == 'Menu') return _snapshot(data, 'items');
+    if (name == 'Tables') return _snapshot(data, 'tables');
+    if (name == 'Recipes' && data is! List) return _snapshot(data, 'recipes');
 
     if (name == 'Kiosk') {
       final saved = await call('kiosk');
@@ -108,7 +121,10 @@ final class RecordsRepository {
           ? {for (final s in rows(await api('suppliers'))) s['id']: s['name']}
           : const {};
       final dishes = name == 'Recipes'
-          ? {for (final d in rows(await api('menu/items'))) d['id']: d['name']}
+          ? {
+              for (final d in rows(await api('menu/items?view=report')))
+                d['id']: d['name'],
+            }
           : const {};
       return [
         for (final r in rows(data))
@@ -136,7 +152,6 @@ final class RecordsRepository {
     if (data is List) return rows(data);
     if (name == 'Bookings')
       return [...rows(data['queue']), ...rows(data['bookings'])];
-    if (name == 'Tables') return rows(data['tables']);
     if (name == 'Trial balance')
       return [
         {

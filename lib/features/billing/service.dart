@@ -22,7 +22,12 @@ extension ServiceSelection on StationState {
 
   bool get acceptsFee => mode != 'dine_in' && !business.retail;
   int get orderFee => acceptsFee ? extraPaise ?? 0 : 0;
-  BillTotals get billTotals => BillTotals.from(cart.values, charge: orderFee);
+  BillTotals get billTotals => BillTotals.from(
+    cart.values,
+    charge: orderFee,
+    discount: can('give_discount') ? discountPaise : 0,
+    serviceRate: can('give_discount') ? serviceRate : 0,
+  );
   void setService(String type, {RowData? selected, int? fee}) {
     mode = type;
     table = type == 'dine_in' ? selected : null;

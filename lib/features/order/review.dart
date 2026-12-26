@@ -1,6 +1,99 @@
 part of '../../main.dart';
 
 extension OrderReview on StationState {
+  Future<void> editDetails() async {
+    final key = GlobalKey<FormState>();
+    var name = guestName,
+        mobile = guestPhone,
+        discount = discountPaise,
+        rate = serviceRate;
+    final limit = cart.values.fold<int>(0, (sum, line) => sum + gross(line));
+    final allowed = can('give_discount');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Bill details'),
+        scrollable: true,
+        content: Form(
+          key: key,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextFormField(
+                initialValue: name,
+                maxLength: 100,
+                decoration: const InputDecoration(labelText: 'Customer name'),
+                onChanged: (v) => name = v.trim(),
+              ),
+              TextFormField(
+                initialValue: mobile,
+                keyboardType: TextInputType.phone,
+                decoration: const InputDecoration(
+                  labelText: 'Mobile (optional)',
+                ),
+                onChanged: (v) => mobile = v.replaceAll(RegExp(r'[\s-]'), ''),
+                validator: (_) =>
+                    mobile.isEmpty ||
+                        RegExp(r'^(?:\+91)?\d{10}$').hasMatch(mobile)
+                    ? null
+                    : 'Enter a 10-digit number',
+              ),
+              if (allowed) ...[
+                TextFormField(
+                  initialValue: discount == 0 ? '' : rupees(discount),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(labelText: 'Discount (₹)'),
+                  validator: (v) {
+                    try {
+                      discount = v == null || v.isEmpty ? 0 : paise(v);
+                      return discount > limit
+                          ? 'Maximum ${money(limit)}'
+                          : null;
+                    } on FormatException {
+                      return 'Enter a valid amount';
+                    }
+                  },
+                ),
+                TextFormField(
+                  initialValue: rate == 0 ? '' : '$rate',
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Service charge (%)',
+                  ),
+                  validator: (v) {
+                    rate = v == null || v.isEmpty ? 0 : int.tryParse(v) ?? -1;
+                    return rate < 0 || rate > 20 ? 'Enter 0 to 20' : null;
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (key.currentState!.validate()) Navigator.pop(c, true);
+            },
+            child: const Text('Apply'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted)
+      change(() {
+        guestName = name;
+        guestPhone = mobile;
+        discountPaise = discount;
+        serviceRate = rate;
+      });
+  }
+
   Widget review() {
     final totals = billTotals;
     final sum = totals.payable;
@@ -46,6 +139,7 @@ extension OrderReview on StationState {
         if (all || --l['quantity'] == 0) cart.remove(e.key);
         if (cart.isEmpty) {
           extraPaise = null;
+          resetDetails();
           category = '';
           goBack();
         }
@@ -146,6 +240,24 @@ extension OrderReview on StationState {
     }
 
     final summary = block([
+      if (table?['activeOrderId'] == null)
+        TextButton.icon(
+          onPressed: busy ? null : editDetails,
+          icon: const Icon(Icons.person_outline),
+          label: Text(
+            [
+                  guestName,
+                  guestPhone,
+                ].where((v) => v.isNotEmpty).join(' · ').isEmpty
+                ? (can('give_discount')
+                      ? 'Customer, discount & service'
+                      : 'Add customer')
+                : [
+                    guestName,
+                    guestPhone,
+                  ].where((v) => v.isNotEmpty).join(' · '),
+          ),
+        ),
       if (acceptsFee)
         TextButton.icon(
           onPressed: busy ? null : () => editFee(),
@@ -160,7 +272,9 @@ extension OrderReview on StationState {
           ),
         ),
       amount('Subtotal', totals.subtotal),
+      if (totals.discount > 0) amount('Discount', -totals.discount),
       amount('GST', totals.gst),
+      if (totals.service > 0) amount('Service ($serviceRate%)', totals.service),
       if (orderFee > 0) amount(chargeLabel(mode), orderFee),
       if (totals.rounding != 0) amount('Rounding', totals.rounding),
       amount('Total', sum, finalRow: true),
@@ -201,7 +315,7 @@ extension OrderReview on StationState {
                     : () async {
                         if (!await editFee(onlyIfUnset: true) || !mounted)
                           return;
-                        final m = await payment();
+                        final m = await payment(allowQr: true);
                         if (m != null && mounted) save(m);
                       },
                 icon: const Icon(Icons.credit_card_rounded, size: 20),

@@ -475,7 +475,10 @@ extension Catalogue on StationState {
     }
     change(() {
       if (--lines.first.value['quantity'] == 0) cart.remove(lines.first.key);
-      if (cart.isEmpty) extraPaise = null;
+      if (cart.isEmpty) {
+        extraPaise = null;
+        resetDetails();
+      }
       if (cart.isEmpty && category == 'In bill') category = '';
     });
   }

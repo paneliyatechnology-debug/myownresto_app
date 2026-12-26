@@ -192,6 +192,13 @@ Future<List<int>> document(
 
 extension Analysis on StationState {
   List<RowData> filtered(List<RowData> data) => data.where((r) {
+    if (page == 'Bookings')
+      return selectedType == 'All' ||
+          (selectedType == 'Waitlist') == (r['reservedAt'] == null);
+    if (page == 'Online orders')
+      return (selectedStatus == 'All' || deskStatus(r) == selectedStatus) &&
+          (selectedType == 'All' || r['source'] == selectedType);
+
     if (selectedStatus != 'All' && r['status'] != selectedStatus ||
         selectedType != 'All' && r['orderType'] != selectedType)
       return false;
@@ -230,119 +237,121 @@ extension Analysis on StationState {
         child: Material(
           type: MaterialType.transparency,
           child: Column(
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: 16),
-                    child: Text(
-                      page == 'Reports'
-                          ? 'Outlet · All time'
-                          : '${data.length} ${data.length == 1 ? "record" : "records"}',
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ),
-                if (page != 'Orders' || can('view_reports'))
-                for (final pdf in [true, false])
-                  IconButton(
-                    tooltip: pdf ? 'Download PDF' : 'Download Excel',
-                    onPressed: busy || data.isEmpty
-                        ? null
-                        : () => download(page, data, pdf),
-                    icon: Icon(
-                      pdf
-                          ? Icons.picture_as_pdf_outlined
-                          : Icons.table_chart_outlined,
-                      color: pdf ? rust : jade,
-                    ),
-                  ),
-              ],
-            ),
-            if (all.any((r) => r['status'] != null || r['orderType'] != null) ||
-                all.every((r) => r['createdAt'] != null))
-              ExpansionTile(
-                key: PageStorageKey(('filters', scope, page)),
-                title: Text(
-                  [
-                    if (selectedStatus != 'All') pretty(selectedStatus),
-                    if (selectedType != 'All') pretty(selectedType),
-                    if (range != null) 'Date range',
-                    if (selectedStatus == 'All' &&
-                        selectedType == 'All' &&
-                        range == null)
-                      'Filters',
-                  ].join(' · '),
-                ),
-                leading: const Icon(Icons.tune_rounded),
-                childrenPadding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 4,
-                ),
+            children: [
+              Row(
                 children: [
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: [
-                      for (final pair in [
-                        ('status', selectedStatus),
-                        ('orderType', selectedType),
-                      ])
-                        if (all.any((r) => r[pair.$1] != null))
-                          action(
-                            '${pretty(pair.$1)} · ${pair.$2}',
-                            () async {
-                              final v = await pick<String>(pretty(pair.$1), {
-                                'All': 'All',
-                                for (final r in all)
-                                  if (r[pair.$1] != null)
-                                    r[pair.$1].toString(): pretty(
-                                      '${r[pair.$1]}',
-                                    ),
-                              });
-                              if (v != null)
-                                change(() {
-                                  if (pair.$1 == 'status') {
-                                    selectedStatus = v;
-                                  } else {
-                                    selectedType = v;
-                                  }
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 16),
+                      child: Text(
+                        page == 'Reports'
+                            ? 'Outlet · All time'
+                            : '${data.length} ${data.length == 1 ? "record" : "records"}',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ),
+                  if (page != 'Orders' || can('view_reports'))
+                    for (final pdf in [true, false])
+                      IconButton(
+                        tooltip: pdf ? 'Download PDF' : 'Download Excel',
+                        onPressed: busy || data.isEmpty
+                            ? null
+                            : () => download(page, data, pdf),
+                        icon: Icon(
+                          pdf
+                              ? Icons.picture_as_pdf_outlined
+                              : Icons.table_chart_outlined,
+                          color: pdf ? rust : jade,
+                        ),
+                      ),
+                ],
+              ),
+              if (all.any(
+                    (r) => r['status'] != null || r['orderType'] != null,
+                  ) ||
+                  all.every((r) => r['createdAt'] != null))
+                ExpansionTile(
+                  key: PageStorageKey(('filters', scope, page)),
+                  title: Text(
+                    [
+                      if (selectedStatus != 'All') pretty(selectedStatus),
+                      if (selectedType != 'All') pretty(selectedType),
+                      if (range != null) 'Date range',
+                      if (selectedStatus == 'All' &&
+                          selectedType == 'All' &&
+                          range == null)
+                        'Filters',
+                    ].join(' · '),
+                  ),
+                  leading: const Icon(Icons.tune_rounded),
+                  childrenPadding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final pair in [
+                          ('status', selectedStatus),
+                          ('orderType', selectedType),
+                        ])
+                          if (all.any((r) => r[pair.$1] != null))
+                            action(
+                              '${pretty(pair.$1)} · ${pair.$2}',
+                              () async {
+                                final v = await pick<String>(pretty(pair.$1), {
+                                  'All': 'All',
+                                  for (final r in all)
+                                    if (r[pair.$1] != null)
+                                      r[pair.$1].toString(): pretty(
+                                        '${r[pair.$1]}',
+                                      ),
                                 });
+                                if (v != null)
+                                  change(() {
+                                    if (pair.$1 == 'status') {
+                                      selectedStatus = v;
+                                    } else {
+                                      selectedType = v;
+                                    }
+                                  });
+                              },
+                              light: true,
+                              compact: true,
+                            ),
+                        if (all.every((r) => r['createdAt'] != null))
+                          action(
+                            range == null
+                                ? 'Date range'
+                                : '${range!.start.toString().split(" ").first} – ${range!.end.toString().split(" ").first}',
+                            () async {
+                              final value = await showDateRangePicker(
+                                context: context,
+                                firstDate: DateTime(2000),
+                                lastDate: DateTime(2100),
+                                initialDateRange: range,
+                              );
+                              if (value != null) change(() => range = value);
                             },
                             light: true,
                             compact: true,
+                            icon: Icons.date_range_outlined,
                           ),
-                      if (all.every((r) => r['createdAt'] != null))
-                        action(
-                          range == null
-                              ? 'Date range'
-                              : '${range!.start.toString().split(" ").first} – ${range!.end.toString().split(" ").first}',
-                          () async {
-                            final value = await showDateRangePicker(
-                              context: context,
-                              firstDate: DateTime(2000),
-                              lastDate: DateTime(2100),
-                              initialDateRange: range,
-                            );
-                            if (value != null) change(() => range = value);
-                          },
-                          light: true,
-                          compact: true,
-                          icon: Icons.date_range_outlined,
-                        ),
-                      if (range != null)
-                        action(
-                          'Clear dates',
-                          () => change(() => range = null),
-                          light: true,
-                          compact: true,
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-          ],
+                        if (range != null)
+                          action(
+                            'Clear dates',
+                            () => change(() => range = null),
+                            light: true,
+                            compact: true,
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+            ],
           ),
         ),
       ),

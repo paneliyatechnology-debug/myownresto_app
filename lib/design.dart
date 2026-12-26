@@ -525,10 +525,14 @@ extension StationDesign on StationState {
           TextField(
             controller: phone,
             textInputAction: TextInputAction.next,
-            keyboardType: TextInputType.phone,
+            keyboardType: TextInputType.emailAddress,
+            autofillHints: const [AutofillHints.username],
+            autocorrect: false,
+            enableSuggestions: false,
             decoration: const InputDecoration(
-              labelText: 'Phone number',
-              prefixIcon: Icon(Icons.phone_outlined),
+              labelText: 'Email or mobile number',
+              helperText: 'Indian mobile numbers work without +91',
+              prefixIcon: Icon(Icons.person_outline),
             ),
           ),
           const SizedBox(height: 14),
@@ -592,17 +596,17 @@ extension StationDesign on StationState {
           Stack(
             children: [
               SizedBox(height: height, child: art),
-          Container(
-            margin: EdgeInsets.only(top: height - 30),
-            padding: const EdgeInsets.fromLTRB(24, 30, 24, 32),
-            decoration: BoxDecoration(
-              color: nightView ? darkBg : paper,
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(32),
+              Container(
+                margin: EdgeInsets.only(top: height - 30),
+                padding: const EdgeInsets.fromLTRB(24, 30, 24, 32),
+                decoration: BoxDecoration(
+                  color: nightView ? darkBg : paper,
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(32),
+                  ),
+                ),
+                child: form,
               ),
-            ),
-            child: form,
-          ),
             ],
           ),
         ],
@@ -629,9 +633,7 @@ extension StationDesign on StationState {
       title: Text(
         title,
         style: TextStyle(
-          color: exit
-              ? (nightView ? const Color(0xffff8a80) : rust)
-              : labelInk,
+          color: exit ? (nightView ? const Color(0xffff8a80) : rust) : labelInk,
           fontSize: 14,
           fontWeight: FontWeight.w600,
         ),
@@ -642,5 +644,4 @@ extension StationDesign on StationState {
       onTap: busy ? null : tap,
     );
   }
-
 }

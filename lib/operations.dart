@@ -1,7 +1,27 @@
 part of 'main.dart';
 
+String? loginIdentifier(String input) {
+  final v = input.trim();
+  if (v.contains('@')) {
+    if (v.length > 254 ||
+        v.contains('..') ||
+        !RegExp(
+          r'^[^@\s.][^@\s]*[^@\s.]@[^@\s.]+(?:\.[^@\s.]+)+$|^[^@\s.]@[^@\s.]+(?:\.[^@\s.]+)+$',
+        ).hasMatch(v))
+      return null;
+    return v.toLowerCase();
+  }
+  final digits = v.replaceAll(RegExp(r'[\s()-]'), '');
+  return RegExp(r'^\+?[1-9]\d{7,14}$').hasMatch(digits) ? digits : null;
+}
+
 String? operationFieldError(String field, String? raw) {
   final value = raw?.trim() ?? '';
+  if (field == 'email')
+    return value.isEmpty ||
+            value.contains('@') && loginIdentifier(value) != null
+        ? null
+        : 'Enter a valid email address';
   if (value.isEmpty) return 'Required';
   if (const {'amount', 'cash', 'cost'}.contains(field)) {
     try {
@@ -29,6 +49,23 @@ String? operationFieldError(String field, String? raw) {
 }
 
 extension Operations on StationState {
+  Future<void> signOut() async {
+    if (pending > 0 || cart.isNotEmpty) {
+      toast('Finish and sync your orders before signing out');
+      return;
+    }
+    if (await confirm(
+      'Sign out?',
+      'You will need the server to sign in again.',
+    ))
+      guard(() async {
+        timer?.cancel();
+        apply(await call('logout'));
+        pin.clear();
+        phone.clear();
+      });
+  }
+
   Future<void> form(
     String title,
     Map<String, String> fields,
@@ -50,7 +87,27 @@ extension Operations on StationState {
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: TextFormField(
-                      validator: (text) => operationFieldError(f.key, text),
+                      validator: (text) {
+                        if (fields.containsKey('partySize')) {
+                          final v = text?.trim() ?? '';
+                          if (f.key == 'specialInstructions') return null;
+                          if (f.key == 'phone' &&
+                              !RegExp(
+                                r'^\+?\d{7,15}$',
+                              ).hasMatch(v.replaceAll(RegExp(r'[\s()-]'), '')))
+                            return 'Enter a valid phone number';
+                          if (f.key == 'partySize' &&
+                              (int.tryParse(v) ?? 0) > 1000)
+                            return 'Maximum 1000 guests';
+                          if (f.key == 'time' &&
+                              DateTime.tryParse(
+                                    '${v.replaceAll(" ", "T")}:00+05:30',
+                                  )?.isAfter(DateTime.now()) ==
+                                  false)
+                            return 'Choose a future time (IST)';
+                        }
+                        return operationFieldError(f.key, text);
+                      },
                       obscureText: f.key == 'pin',
                       decoration: InputDecoration(labelText: f.value),
                       onChanged: (s) => values[f.key] = s.trim(),
@@ -188,22 +245,7 @@ extension Operations on StationState {
             ],
             setting(Icons.refresh, 'Refresh access', () => sync(manual: true)),
           ]),
-          setting(Icons.logout, 'Sign out', () async {
-            if (pending > 0 || cart.isNotEmpty) {
-              toast('Finish and sync your orders before signing out');
-              return;
-            }
-            if (await confirm(
-              'Sign out?',
-              'You will need the server to sign in again.',
-            ))
-              guard(() async {
-                timer?.cancel();
-                apply(await call('logout'));
-                pin.clear();
-                phone.clear();
-              });
-          }),
+          setting(Icons.logout, 'Sign out', signOut),
         ],
       ),
     ),
@@ -261,16 +303,13 @@ extension Operations on StationState {
         }),
       if (page == 'Sync')
         action('Sync now   ·   $pending pending', () => sync(manual: true)),
-      if (page == 'Bookings')
-        Row(
-          children: [
-            Expanded(child: action('Add guest', () => booking(false))),
-            const SizedBox(width: 8),
-            Expanded(
-              child: action('Reserve', () => booking(true), light: true),
-            ),
-          ],
-        ),
+      if ([
+        'Bookings',
+        'Online orders',
+        'Online menu',
+        'QR codes',
+      ].contains(page))
+        deskControls(),
       if (page == 'Expenses')
         action(
           'Add expense',
@@ -288,13 +327,20 @@ extension Operations on StationState {
           final role = await pick('Choose role', {
             'waiter': 'Waiter',
             'kitchen': 'Kitchen',
+            if (user['role'] == 'owner')
+              'qr_display': 'QR Display · Screen only',
             'cashier': 'Cashier',
             if (user['role'] == 'owner') 'manager': 'Manager',
           });
           if (role != null)
             await form(
               'New staff',
-              {'name': 'Name', 'phone': 'Phone', 'pin': 'Staff PIN'},
+              {
+                'name': 'Name',
+                'phone': 'Phone',
+                'email': 'Login email (optional)',
+                'pin': 'Staff PIN',
+              },
               (v) => mutate('staff', {
                 ...v,
                 'role': role,
@@ -454,12 +500,14 @@ extension Operations on StationState {
       'guestName': 'Guest name',
       'phone': 'Phone',
       'partySize': 'Guests',
+      'specialInstructions': 'Guest notes (optional)',
       if (reserve) 'time': 'YYYY-MM-DD HH:MM · IST',
     },
     (v) => mutate(reserve ? 'reservations' : 'waitlist', {
       'guestName': v['guestName'],
       'phone': v['phone'],
       'partySize': int.tryParse(v['partySize']!),
+      'specialInstructions': v['specialInstructions'] ?? '',
       if (reserve) 'reservedAt': '${v["time"]!.replaceAll(" ", "T")}:00+05:30',
     }),
   );
@@ -632,32 +680,9 @@ extension Operations on StationState {
       ], color: s == 'free' ? (nightView ? darkSurfaceAlt : mint) : panel);
     if (page == 'Orders' || page == 'Dashboard') return order(r);
     if (page == 'Kitchen') return kitchenTicket(r);
-    if (page == 'Bookings') {
-      final reservation = r['reservedAt'] != null;
-      final url = '${reservation ? "reservations" : "waitlist"}/$id';
-      void transition(String to) => mutate(url, {
-        'status': to,
-        if (to == 'seated' && r['assignedTableId'] != null)
-          'tableId': r['assignedTableId'],
-      }, method: 'PATCH');
-      return block([
-        heading('$label · ${r["partySize"]} guests'),
-        Text('${r["phone"]}   ·   $s   ${r["tableCode"] ?? ""}'),
-        if (reservation) Text('${r["reservedAt"]}'),
-        if (r['online'] != true) ...[
-          if (!reservation && s == 'waiting')
-            action('Match table', () => mutate('$url/match-table', {})),
-          if (r['tableCode'] != null)
-            action('Check in', () => transition('seated')),
-          if (!reservation && s == 'notified')
-            action('Return to queue', () => transition('waiting'), light: true),
-          action('Cancel entry', () async {
-            if (await confirm('Cancel booking?', '$label'))
-              transition('cancelled');
-          }, light: true),
-        ],
-      ]);
-    }
+    if (page == 'Bookings') return guestCard(r);
+    if (page == 'QR codes') return deskQr(r);
+    if (page == 'Online menu') return deskMenu(r);
     if (page == 'Menu')
       return block([
         SwitchListTile(
@@ -675,22 +700,7 @@ extension Operations on StationState {
         const Divider(),
         ...dishActions(r),
       ]);
-    if (page == 'Online orders') {
-      final phase = r['onlineStatus'];
-      return block([
-        ...deviceActions(r),
-        heading('$label · $phase'),
-        for (final l in rows(r['items']))
-          Text('${l["quantity"]} × ${l["itemName"] ?? l["name"]}'),
-        if (phase == 'pending' || phase == 'accepted')
-          action(
-            phase == 'pending' ? 'Accept' : 'Prepare',
-            () => mutate('online-orders/$id/status', {
-              'status': phase == 'pending' ? 'accepted' : 'preparing',
-            }),
-          ),
-      ]);
-    }
+    if (page == 'Online orders') return webOrder(r);
     return block([
       heading(recordTitle(r, label.toString())),
       ...rowActions(r),

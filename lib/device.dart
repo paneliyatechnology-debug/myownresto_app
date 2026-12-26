@@ -188,18 +188,6 @@ extension DeviceTools on StationState {
               'targetTableId': other['id'],
             });
         }, light: true),
-      if (page == 'Online orders')
-        for (final step
-            in const {
-                  'pending': ['rejected'],
-                  'preparing': ['ready'],
-                  'ready': ['completed'],
-                }[r['onlineStatus']] ??
-                <String>[])
-          action(pretty(step), () async {
-            if (await confirm('Mark $step?', recordTitle(r, 'Online order')))
-              await mutate('online-orders/$id/status', {'status': step});
-          }),
       if (page == 'Orders' && ['open', 'kot_sent'].contains(s))
         Wrap(
           spacing: 6,

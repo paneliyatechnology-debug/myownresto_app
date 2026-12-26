@@ -21,7 +21,21 @@ fun money(p:Long) = "₹%,.2f".format(java.util.Locale.US,p/100.0)
 fun J.price() = optLong("discountedPricePaise",optLong("basePricePaise"))
 fun J.gross() = getLong("unitPricePaise")*getInt("quantity")
 fun J.tax() = (gross()*optDouble("rate",0.0)/(if(optBoolean("inclusive"))100+optDouble("rate",0.0) else 100.0)).roundToLong()
-fun List<J>.total(charge:Long = 0) = (charge + sumOf {it.gross()+if(it.optBoolean("inclusive")) 0L else it.tax()}+50)/100*100
+fun List<J>.total(charge:Long = 0, discount:Long=0, service:Int=0):Long {
+    val base=sumOf { it.gross() }
+    require(discount in 0..base && service in 0..20)
+    var left=discount
+    var raw=charge+((base-discount)*service/100.0).roundToLong()
+    forEachIndexed { i,line ->
+        val gross=line.gross()
+        val share=if(left==0L) 0L else minOf(left,gross,if(i==lastIndex) left else (discount.toDouble()*gross/base).roundToLong())
+        left-=share
+        val net=gross-share
+        raw+=net
+        if(!line.optBoolean("inclusive")) raw+=(net*line.optDouble("rate",0.0)/100).roundToLong()
+    }
+    return (raw+50)/100*100
+}
 val work = Executors.newSingleThreadExecutor()
 class ApiError(val code:Int,msg:String):IOException(msg)
 
@@ -58,6 +72,10 @@ class Store private constructor(val ctx:Context):SQLiteOpenHelper(ctx,"native.db
         refreshAccess(r.getJSONObject("user"))
     }
     fun refreshAccess(expected:J=access) {
+        if(expected.str("role")=="qr_display"){
+            check(prefs.edit().putString("access",expected.toString()).commit())
+            return
+        }
         val a=request("saas/access") as J
         for(k in listOf("tenantId","outletId","id"))check(a.getString(k)==expected.getString(k)){"Workspace changed. Sign in again."}
         if(!a.has("outletType") || a.str("outletType").isEmpty()){
@@ -93,6 +111,35 @@ class Store private constructor(val ctx:Context):SQLiteOpenHelper(ctx,"native.db
         val response = request("auth/refresh", obj("refreshToken" to refresh),
             key = attempt, retry = false) as J
         tokens(response)
+    }
+
+    // Validate snapshots before updating either the ETag cache or offline storage.
+    private fun decodeRead(path: String, text: String): Any {
+        val value = JSONTokener(text).nextValue()
+        if (path == "menu/items") {
+            val items = when (value) {
+                is JSONArray -> value
+                is JSONObject -> {
+                    if (value.optBoolean("reuseImages")) throw IOException("Incomplete menu image response")
+                    value.optJSONArray("items")
+                }
+                else -> null
+            } ?: throw IOException("Invalid menu response")
+            for (index in 0 until items.length()) {
+                val item = items.optJSONObject(index) ?: throw IOException("Invalid menu entry")
+                if (item.str("id").isBlank() || item.str("name").isBlank() ||
+                    item.optLong("basePricePaise", -1) < 0) throw IOException("Incomplete menu entry")
+            }
+            return items
+        }
+        if (path.substringBefore('?') == "tables/live") {
+            val tables = (value as? JSONObject)?.optJSONArray("tables")
+                ?: throw IOException("Invalid floor response")
+            for (index in 0 until tables.length()) {
+                if (tables.optJSONObject(index)?.str("id").isNullOrBlank()) throw IOException("Incomplete table")
+            }
+        }
+        return value
     }
 
     fun request(path:String,body:J?=null,method:String=if(body==null)"GET" else "POST",key:String="",retry:Boolean=true,file:Triple<String,String,ByteArray>?=null,minimal:Boolean=false):Any{
@@ -143,12 +190,13 @@ class Store private constructor(val ctx:Context):SQLiteOpenHelper(ctx,"native.db
                 rotateSession()
                 return request(path,body,method,key,false,file,minimal)
             }
-            if(code==304 && saved!=null)return JSONTokener(saved.second).nextValue()
+            if(code==304 && saved!=null)return decodeRead(path, saved.second)
             if(code !in 200..299){
                 val msg=runCatching{J(c.errorStream.bufferedReader().use{it.readText()}).str("message")}.getOrNull()
                 throw ApiError(code,msg?.takeIf{it.isNotBlank()}?:"Server error $code")
             }
             val text=c.inputStream.bufferedReader().use{it.readText()}
+            val result = if (conditional) decodeRead(path, text) else if (text.isBlank()) J() else JSONTokener(text).nextValue()
             if(conditional && code==200){
                 val tag=c.getHeaderField("ETag")
                 if(!tag.isNullOrEmpty() && text.length in 1..262144 &&
@@ -156,7 +204,7 @@ class Store private constructor(val ctx:Context):SQLiteOpenHelper(ctx,"native.db
                     snapshots.put(cacheKey,tag to text)
                 else snapshots.remove(cacheKey)
             }
-            return if(text.isBlank()) J() else JSONTokener(text).nextValue()
+            return result
         }finally{c.disconnect()}
     }
     // Persist only confirmed changes. Preserve variants, promotions and outlet prices.
@@ -235,6 +283,7 @@ class Store private constructor(val ctx:Context):SQLiteOpenHelper(ctx,"native.db
                     b.arr("lines").rows().forEach{l->items.put(obj(*listOf("itemId","quantity","unitPricePaise","notes","variantName").map{it to if(it=="notes"&&l.str("extras").isNotEmpty()) listOf(l.str("extras"),l.str("notes")).filter{it.isNotEmpty()}.joinToString(" · ") else l.opt(it)}.toTypedArray()))}
                     val payload=obj("items" to items,"orderType" to b.str("orderType"),"clientOrderId" to id,"tableId" to b.opt("tableId"))
                     val charge=b.optLong("deliveryChargePaise")
+                    for(field in listOf("customerName","customerPhone","discountValue","discountType","serviceChargeRate")) if(b.has(field)) payload.put(field,b.get(field))
                     if(charge>0)payload.put("deliveryChargePaise",charge)
                     val order=(request("orders/sync?view=sync",payload,key="order-$id") as J).getJSONObject("order")
                     remote=order.getString("id")

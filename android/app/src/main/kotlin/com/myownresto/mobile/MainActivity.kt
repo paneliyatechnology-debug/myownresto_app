@@ -41,20 +41,38 @@ class MainActivity:FlutterActivity(){
                 reply.success(if (allowed && ticket != null) obj("id" to ticket).toString() else "{}")
                 return@setMethodCallHandler
             }
-            if(action=="menuFile"){
-                if(pendingMenu!=null||db.scope!=data.str("scope")||db.locked()||!db.has("menu")||!db.can("edit_menu")){
+            if(action=="menuFile"||action=="aiFile"){
+                val chat=action=="aiFile"
+                if(pendingMenu!=null||db.scope!=data.str("scope")||db.locked()||!(if(chat) db.has("ai")&&db.can("view_reports") else db.has("menu")&&db.can("edit_menu"))){
                     reply.error("menu","Menu import unavailable",null)
                     return@setMethodCallHandler
                 }
-                val scan=data.optBoolean("scan")
+                val scan=chat||data.optBoolean("scan")
                 try{
                     pendingMenu=Triple(reply,db.scope,scan)
                     startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type="*/*"
                         putExtra(Intent.EXTRA_MIME_TYPES,if(scan)arrayOf("image/jpeg","image/png","application/pdf") else arrayOf("text/csv","text/comma-separated-values","application/vnd.ms-excel","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-                    },9215)
+                    },if(chat) 9216 else 9215)
                 }catch(e:Exception){pendingMenu=null;reply.error("menu","File picker unavailable",null)}
+                return@setMethodCallHandler
+            }
+            if(action=="guestLink"){
+                try{
+                    val path=data.getString("path")
+                    val dial=path.startsWith("tel:")
+                    val intent=if(dial){
+                        val phone=path.drop(4).filter{it.isDigit()||it=='+'}
+                        require(phone.length in 7..16)
+                        Intent(Intent.ACTION_DIAL,Uri.fromParts("tel",phone,null))
+                    }else{
+                        require(listOf("/qr/","/menu/","/track/").any{path.startsWith(it)})
+                        Intent(Intent.ACTION_VIEW,Uri.parse(getString(R.string.pos_origin)+path))
+                    }
+                    startActivity(intent)
+                    reply.success("{}")
+                }catch(e:Exception){reply.error("guestLink","Cannot open this link on this device",null)}
                 return@setMethodCallHandler
             }
             if(action=="export"){
@@ -94,14 +112,15 @@ class MainActivity:FlutterActivity(){
     private var pendingMenu:Triple<MethodChannel.Result,String,Boolean>?=null
     private var pendingFile:Pair<MethodChannel.Result,ByteArray>?=null
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
-        if(requestCode==9215){
+        if(requestCode==9215||requestCode==9216){
+            val chat=requestCode==9216
             val (reply,scope,scan)=pendingMenu?:return
             pendingMenu=null
             val uri=data?.data
             if(resultCode!=RESULT_OK||uri==null){reply.success("{}");return}
             work.execute{
                 try{
-                    check(scope==db.scope&&!db.locked()&&db.has("menu")&&db.can("edit_menu")&&(!scan||db.has("ai")))
+                    check(scope==db.scope&&!db.locked()&&(if(chat) db.has("ai")&&db.can("view_reports") else db.has("menu")&&db.can("edit_menu")&&(!scan||db.has("ai"))))
                     val mime=contentResolver.getType(uri)?:"application/octet-stream"
                     val ext=when(mime){
                         "image/png"->"png"
@@ -121,7 +140,7 @@ class MainActivity:FlutterActivity(){
                             bytes.write(buf,0,count)
                         }
                     }
-                    val response=db.request(if(scan)"menu/ai/parse-menu-card" else "menu/import",method="POST",file=Triple(ext,mime,bytes.toByteArray()))
+                    val response=db.request(if(chat)"ai/assistant" else if(scan)"menu/ai/parse-menu-card" else "menu/import",method="POST",file=Triple(ext,mime,bytes.toByteArray()))
                     runOnUiThread{reply.success(response.toString())}
                 }catch(e:Exception){runOnUiThread{reply.error("import",e.message?:"Import failed",null)}}
             }
@@ -147,8 +166,8 @@ class MainActivity:FlutterActivity(){
         if(action=="state")return state()
         if(action=="login"){
             db.login(d.getString("phone"),d.getString("pin"))
-            if(!db.locked())runCatching{db.loadMenu()}
-            db.schedule()
+            if(!db.locked() && db.access.str("role")!="qr_display")runCatching{db.loadMenu()}
+            if(db.access.str("role")!="qr_display")db.schedule()
             return state()
         }
         if(action=="logout"){db.logout();return state()}
@@ -204,7 +223,7 @@ class MainActivity:FlutterActivity(){
                 val lines=b.arr("lines").rows()
                 val charge = b.optLong("deliveryChargePaise")
                 check(charge in 0L..999999999L && (charge==0L || b.str("orderType") in setOf("takeout","delivery"))){"Invalid extra charge"}
-                check(lines.isNotEmpty() && lines.all{it.getInt("quantity")>0} && lines.total(charge)==b.getLong("total")){"Please review totals"}
+                check(lines.isNotEmpty() && lines.all{it.getInt("quantity")>0} && (db.can("give_discount") || (b.optLong("discountValue")==0L && b.optInt("serviceChargeRate")==0)) && lines.total(charge,b.optLong("discountValue"),b.optInt("serviceChargeRate"))==b.getLong("total")){"Please review totals"}
                 db.save(b)
                 // Saving a bill does not change the cached menu or tables.
                 obj("pending" to db.pendingCount(), "online" to (net.activeNetwork != null),

@@ -111,6 +111,25 @@ extension WorkShell on StationState {
                       ),
                     ),
                   ),
+                  if (!locked &&
+                      page != 'AI assistant' &&
+                      mayOpen(user, 'AI assistant'))
+                    Tooltip(
+                      message: 'MyOwnResto AI',
+                      child: TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: const Color(0xff103c33),
+                          backgroundColor: const Color(0xffffe3a8),
+                          minimumSize: const Size(40, 36),
+                          padding: const EdgeInsets.symmetric(horizontal: 9),
+                        ),
+                        onPressed: busy ? null : () => open('AI assistant'),
+                        child: const Text(
+                          'AI',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
                   Tooltip(
                     message: status,
                     child: TextButton(
@@ -138,7 +157,9 @@ extension WorkShell on StationState {
                                 ? Colors.orange.shade700
                                 : accent,
                           ),
-                          if (!short && (pending == 0 || size.width > 460)) ...[
+                          if (!short &&
+                              size.width >= 410 &&
+                              (pending == 0 || size.width > 460)) ...[
                             const SizedBox(width: 5),
                             Text(status, style: const TextStyle(fontSize: 12)),
                           ],
@@ -146,7 +167,12 @@ extension WorkShell on StationState {
                       ),
                     ),
                   ),
-                  if (size.width >= 360)
+                  IconButton(
+                    tooltip: 'Sign out',
+                    onPressed: locked || syncing ? null : signOut,
+                    icon: Icon(Icons.logout_rounded, color: accent, size: 20),
+                  ),
+                  if (size.width >= 440)
                     IconButton(
                       tooltip: nightView ? 'Light mode' : 'Dark mode',
                       onPressed: () => change(() => dim = !dim),
